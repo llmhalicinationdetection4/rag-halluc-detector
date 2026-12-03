@@ -12,6 +12,7 @@ the tool scores factual consistency and flags answers that are unsupported or co
 | 3 | Claim-level verifier, tuned on train, evaluated per task, ablations (`phase3`, `ablate`) | done (results below) |
 | 4 | Calibration (ECE), abstention, latency (`phase4`) | done (results below) |
 | 4b | Combined HHEM + claim-level model (`ensemble`) | done (results below); not adopted, HHEM stays the verdict |
+| 4c | Outside-evidence check for wrong contexts (`world-eval`) | code done; suite run pending |
 | 5 | Dashboard: FastAPI (`app.py`) + `index.html` | done; HHEM gives the verdict, the claim-level verifier is shown as experimental |
 
 Every number in the Results section is generated from the CSV/JSON files in `results/`; none is a placeholder.
@@ -30,6 +31,7 @@ Dashboard (needs the verification models, about 1.5 GB downloaded on the first s
 pip install -r requirements-app.txt
 python -m halludetect serve            # opens http://127.0.0.1:8000
 ```
+On a laptop with little memory (4 GB) use `python -m halludetect serve --lite`: only HHEM is loaded (the strongest detector); the NLI model, the claim-level check and the outside-evidence check are off.
 The demo scenarios in the sidebar are 4 safe cases, 2 borderline cases (a paraphrase that drops 'usually', and a statement that is true but not in the context) and 3 risk cases.
 The borderline cases show the false-alarm side of the threshold and are kept on purpose. Thresholds are never tuned on them. Untick the sidebar box to skip the slower experimental claim-level check.
 `python -m spacy download en_core_web_sm` is needed for `inject` and improves sentence splitting; without it the claim-level
@@ -45,12 +47,32 @@ python -m halludetect ablate                    # Phase 3: ablations on a fixed 
 python -m halludetect phase4                    # Phase 4: calibration, abstention, latency
 python -m halludetect ensemble                  # Phase 4b: HHEM + claim-level combined model (needs `analyze` for the injected part)
 python -m halludetect serve                     # Phase 5: dashboard
+python -m halludetect world-eval                # wrong-context suite (needs internet)
 python -m halludetect figures                   # report figures from results/ -> report/figures/ (needs matplotlib)
 ```
 Other commands: `verify` (one pair, JSON), `eval --dataset demo` (20 handwritten examples, no downloads), `inspect-ragtruth`.
 Each step writes its tables to `results/` (CSV/JSON are tracked in git, `results/cache` is not) and caches model scores, so an
 interrupted run resumes. Protocol everywhere: thresholds, aggregation and calibration are fitted on the train split; only the
 test split is reported.
+
+## The "wrong context" loophole and the outside-evidence check
+The contextual detectors (HHEM, NLI) answer one question: *does the context support the answer?* If the **context is wrong** and the answer is right, they
+flag a correct answer, and if an answer repeats a wrong context they pass it. That is what RAGTruth's definition of a hallucination implies, but it is
+easy to misread, so the dashboard now adds an optional second look: the answer's claims are checked against **Wikipedia** passages with the same NLI model
+(`src/halludetect/external.py`), and both results are combined:
+
+| Context check | Outside evidence | Verdict |
+|---|---|---|
+| supports the answer | not contradicted | **cleared** |
+| supports the answer | contradicts it | **cleared, context suspect** (the context may be wrong) |
+| does not support it | supports the answer | **context conflict** (the context is wrong, or the answer adds correct knowledge) |
+| does not support it | contradicts it | **hallucination** |
+| does not support it | no clear evidence or offline | **unverified** (treated as unsupported) |
+
+Limits: it covers encyclopaedic facts only, uses keyword search, needs internet, and the two thresholds (support 0.90, contradiction 0.80) were fixed in advance and
+are not tuned on any data. It is experimental. `python -m halludetect world-eval` runs a 24-case demonstration suite (`data/sample/context_conflict_suite.jsonl`:
+right/wrong context x right/wrong answer, 6 well-known facts each) and writes `results/world_check_suite.csv`; with 24 hand-written cases it illustrates the behaviour,
+it is not a benchmark.
 
 ## Data
 RAGTruth: `git clone --depth 1 https://github.com/ParticleMedia/RAGTruth.git data/RAGTruth`, then check the folder that holds
@@ -220,6 +242,7 @@ The same model on the Phase 2 injected errors (pair accuracy, 0.5 = no signal; *
 - Responses marked `incorrect_refusal` or `truncated` are included in Phases 1 and 3 (24 refusals and 1 truncated response in the faithful test group).
 - Injected errors are synthetic and rule-based: entity swaps use spaCy's small model, appended sentences come from a fixed pool of generic claims.
 - The combined model was fitted on real RAGTruth responses and evaluated on synthetic injected edits, and the injected-error intervals for HHEM and the combined model are not paired.
+- The outside-evidence check only covers encyclopaedic facts, depends on keyword search and internet access, and its thresholds are fixed, not tuned.
 - One run with one seed; confidence intervals are bootstrap intervals over responses, not over training runs.
 - CPU latency was not measured. The dashboard's demo scenarios are illustrations, not evidence, and thresholds are never tuned on them.
 

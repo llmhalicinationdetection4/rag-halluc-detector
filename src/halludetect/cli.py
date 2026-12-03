@@ -117,6 +117,16 @@ def figures_cmd(
     make_all(results, out)
 
 
+@app.command("world-eval")
+def world_eval_cmd(
+    mode: str = typer.Option("always", help="Outside-evidence mode: always | auto"),
+):
+    """Run the 24-case 'wrong context' suite (needs internet for Wikipedia and the models)."""
+    from halludetect.eval.run_world_eval import run_world_eval
+
+    run_world_eval(mode=mode)
+
+
 @app.command("inspect-ragtruth")
 def inspect_cmd(
     dir: Optional[Path] = typer.Option(None, help="Folder with response.jsonl and source_info.jsonl"),
@@ -158,8 +168,12 @@ def analyze(
     run_failure_analysis(cfg, injected_path=injected, predictions_path=predictions, summary_path=summary, use_hhem=hhem)
 
 @app.command()
-def serve(port: int = typer.Option(8000, help="Port for the FastAPI server")):
+def serve(
+    port: int = typer.Option(8000, help="Port for the FastAPI server"),
+    lite: bool = typer.Option(False, "--lite", help="Low-memory mode for small laptops: only HHEM is loaded (about 1.4 GB instead of 2.3 GB)"),
+):
     """Launch the dashboard: FastAPI server (app.py) serving index.html at http://127.0.0.1:8000."""
+    import os
     import subprocess
     import sys
     from halludetect.config import REPO_ROOT
@@ -167,8 +181,9 @@ def serve(port: int = typer.Option(8000, help="Port for the FastAPI server")):
     app_path = REPO_ROOT / "app.py"
     if not app_path.exists():
         raise typer.BadParameter(f"{app_path} not found")
+    env = {**os.environ, "HALLU_LITE": "1" if lite else "0"}
     subprocess.run([sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port)],
-                   check=True, cwd=str(REPO_ROOT))
+                   check=True, cwd=str(REPO_ROOT), env=env)
 
 if __name__ == "__main__":
     app()

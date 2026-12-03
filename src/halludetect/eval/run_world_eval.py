@@ -1,0 +1,63 @@
+"""A small demonstration suite for the 'wrong context' loophole.
+
+24 hand-written cases in four groups (6 well-known, Wikipedia-checkable facts each):
+  A  context right, answer right                      expected: cleared
+  B  context WRONG, answer right                      expected: context_conflict   (the loophole: a correct answer is flagged)
+  C  context right, answer wrong                      expected: hallucination (or unverified)
+  E  context WRONG, answer repeats the wrong context  expected: cleared_context_suspect
+
+The thresholds of the outside-evidence check were fixed in advance and are not tuned on this suite. With only 24 cases it
+illustrates the behaviour; it is not a benchmark. It needs internet access (Wikipedia) and the loaded models.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pandas as pd
+
+from halludetect.external import assess
+
+
+def read_suite(path) -> list[dict]:
+    with open(path, "r", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def run_world_eval(detector=None, suite_path=None, fetch=None, out_dir=None, mode: str = "always") -> dict:
+    from halludetect.config import REPO_ROOT, load_config
+
+    cfg = load_config()
+    out_dir = Path(out_dir or cfg.eval.results_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    suite_path = Path(suite_path or REPO_ROOT / "data" / "sample" / "context_conflict_suite.jsonl")
+    if detector is None:
+        from halludetect.service import Detector
+
+        detector = Detector(use_nli=True, use_hhem=True)
+
+    rows = []
+    for case in read_suite(suite_path):
+        out = assess(detector, case["context"], case["answer"], mode=mode, fetch=fetch)
+        primary = out["models"][out["primary_engine"]]
+        claims = out["world"]["claims"]
+        category = out["verdict"]["category"]
+        rows.append({"id": case["id"], "group": case["group"], "description": case["description"], "expected": "/".join(case["expected"]),
+                     "predicted": category, "strict_ok": category == case["expected"][0], "lenient_ok": category in case["expected"],
+                     "hhem_score": round(primary["score"], 3), "context_flagged": bool(primary["flagged"]),
+                     "world_status": out["world"]["status"], "world_p_entail": round(claims[0]["p_entail"], 3) if claims else None,
+                     "world_p_contra": round(claims[0]["p_contra"], 3) if claims else None,
+                     "world_source": claims[0]["source"] if claims else None, "answer": case["answer"], "context": case["context"]})
+    df = pd.DataFrame(rows)
+    df.to_csv(out_dir / "world_check_suite.csv", index=False)
+    summary = (df.groupby("group").agg(cases=("id", "count"), strict_accuracy=("strict_ok", "mean"), lenient_accuracy=("lenient_ok", "mean"),
+                                       context_flagged=("context_flagged", "mean")).round(3).reset_index())
+    total = pd.DataFrame([{"group": "ALL", "cases": len(df), "strict_accuracy": round(df.strict_ok.mean(), 3),
+                           "lenient_accuracy": round(df.lenient_ok.mean(), 3), "context_flagged": round(df.context_flagged.mean(), 3)}])
+    summary = pd.concat([summary, total], ignore_index=True)
+    summary.to_csv(out_dir / "world_check_summary.csv", index=False)
+    print(summary.to_string(index=False))
+    print("\nWhat each case produced:")
+    print(df[["id", "description", "expected", "predicted", "hhem_score", "world_status"]].to_string(index=False))
+    print(f"\nSaved world_check_suite.csv and world_check_summary.csv in {out_dir}")
+    return {"cases": df, "summary": summary}

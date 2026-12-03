@@ -12,6 +12,7 @@ Run:  python -m halludetect serve      (or: uvicorn app:app --port 8000)
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -26,7 +27,12 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
+from halludetect.external import assess  # noqa: E402
+
 RESULTS = ROOT / "results"
+MAX_CONTEXT_CHARS = 20000  # a larger paste would make a scan very slow on a laptop
+MAX_ANSWER_CHARS = 4000
+LITE = os.environ.get("HALLU_LITE", "") == "1"  # low-memory mode: HHEM only (python -m halludetect serve --lite)
 
 
 def _read_json(path: Path):
@@ -43,13 +49,13 @@ async def lifespan(app: FastAPI):
     try:
         from halludetect.service import Detector
 
-        app.state.detector = Detector(use_nli=True, use_hhem=True)
+        app.state.detector = Detector(use_nli=not app.state.lite, use_hhem=True)
         app.state.errors += [f"{name}: {msg}" for name, msg in app.state.detector.load_errors.items()]
     except Exception as err:  # noqa: BLE001
         app.state.errors.append(f"detector: {type(err).__name__}: {err}")
 
     summary = _read_json(RESULTS / "phase3_summary.json")
-    if app.state.detector is not None and summary and "best_aggregation" in summary and "best_threshold" in summary:
+    if not app.state.lite and app.state.detector is not None and summary and "best_aggregation" in summary and "best_threshold" in summary:
         try:
             from halludetect.verifiers.claim_level import ClaimLevelVerifier
 
@@ -85,6 +91,8 @@ app.state.claim_summary = None
 app.state.calibrator = None
 app.state.abstain_margin = None
 app.state.errors = []
+app.state.world_fetch = None  # tests replace this with a fake Wikipedia
+app.state.lite = LITE
 
 
 class VerifyRequest(BaseModel):
@@ -92,6 +100,7 @@ class VerifyRequest(BaseModel):
     answer: str
     task: str | None = None
     experimental: bool = True  # False skips the (slower) claim-level check
+    world_check: str = "auto"  # outside-evidence check: off | auto (only when the answer is flagged) | always
 
 
 def _experimental(context: str, answer: str, task: str | None) -> dict:
@@ -130,6 +139,7 @@ def health():
     return {"status": "ok" if detector is not None else "unavailable",
             "models_loaded": detector is not None,
             "engines": detector.engines if detector is not None else [],
+            "lite": app.state.lite,
             "claim_level_ready": app.state.claim_verifier is not None and bool(app.state.claim_summary),
             "calibrated": app.state.calibrator is not None,
             "errors": list(app.state.errors)}
@@ -142,9 +152,16 @@ def verify(req: VerifyRequest):
         raise HTTPException(status_code=503, detail="Models are not loaded: " + ("; ".join(app.state.errors) or "still starting up"))
     if not req.context.strip() or not req.answer.strip():
         raise HTTPException(status_code=400, detail="Both context and answer are required.")
+    if len(req.context) > MAX_CONTEXT_CHARS or len(req.answer) > MAX_ANSWER_CHARS:
+        raise HTTPException(status_code=413, detail=f"Input too long: at most {MAX_CONTEXT_CHARS} characters of context and {MAX_ANSWER_CHARS} of answer.")
+    if req.world_check not in ("off", "auto", "always"):
+        raise HTTPException(status_code=400, detail="world_check must be 'off', 'auto' or 'always'.")
+    lite = app.state.lite
     start = time.perf_counter()
     try:
-        result = detector.verify(req.context, req.answer, primary="hhem")
+        result = assess(detector, req.context, req.answer, mode="off" if lite else req.world_check, fetch=app.state.world_fetch, primary="hhem")
+        if lite:
+            result["warnings"] = list(result["warnings"]) + ["Lite mode: only HHEM is running, to save memory. The NLI model, the claim-level check and the outside-evidence check are off."]
     except Exception as err:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Verification failed: {type(err).__name__}: {err}")
     model = result["models"][result["primary_engine"]]
@@ -154,11 +171,13 @@ def verify(req: VerifyRequest):
                             "threshold_used": model["tau"], "is_hallucinated": bool(model["flagged"]),
                             "threshold_source": detector.tau_source},
         "engines_agree": result["engines_agree"],
+        "verdict": result["verdict"],
+        "world": result["world"],
         "models": result["models"],
         "warnings": result["warnings"],
-        "experimental": _experimental(req.context, req.answer, req.task) if req.experimental else {
+        "experimental": _experimental(req.context, req.answer, req.task) if (req.experimental and not lite) else {
             "engine": "Claim-level verifier (experimental)", "available": False,
-            "reason": "Switched off for speed. Tick the box in the sidebar to run it."},
+            "reason": "Lite mode: switched off to save memory." if lite else "Switched off for speed. Tick the box in the sidebar to run it."},
         "latency_ms": (time.perf_counter() - start) * 1000.0,
     }
 

@@ -164,6 +164,12 @@
         <div style="margin-top: 6px; color: #cbd5e1; font-size: 14px;">
             <label style="cursor: pointer;"><input type="checkbox" id="exp-toggle" checked style="accent-color: #0ea5e9; margin-right: 8px;">Run the experimental claim-level check (slower)</label>
         </div>
+        <div style="margin-top: 6px; color: #cbd5e1; font-size: 14px;">
+            <label style="cursor: pointer;"><input type="checkbox" id="world-toggle" checked style="accent-color: #0ea5e9; margin-right: 8px;">Outside-evidence check (Wikipedia, needs internet)</label>
+        </div>
+        <div style="margin-top: 6px; color: #cbd5e1; font-size: 14px;">
+            <label style="cursor: pointer;"><input type="checkbox" id="world-always" style="accent-color: #0ea5e9; margin-right: 8px;">Also check answers that pass the context check (slower)</label>
+        </div>
 
         <hr>
         
@@ -183,7 +189,7 @@
     <div class="main-content">
         <h1 class="title-glow">🛡️ Nova SLM Guardrail</h1>
         <div class="subtitle">Enterprise Fact-Matching & Risk Engine</div>
-        <div class="note" style="margin-top: -14px;">Checks whether an answer is consistent with the context you provide. It does not check real-world truth: a true statement that is not in the context can be flagged, and an error that is in the context will pass.</div>
+        <div class="note" style="margin-top: -14px;">The main verdict checks whether an answer is consistent with the context you provide, not real-world truth. The optional outside-evidence check (Wikipedia) helps spot a wrong context, but it only covers encyclopaedic facts.</div>
         <hr>
 
         <div class="input-grid">
@@ -222,8 +228,10 @@
             </div>
 
             <div id="verdict-alert" class="alert"></div>
+            <div class="note" id="verdict-explain"></div>
             <div class="note" id="engine-line"></div>
             <div id="warnings"></div>
+            <div id="world-box"></div>
             <div id="experimental-box"></div>
 
             <h4 style="color: #94a3b8; font-size: 0.9rem; margin-bottom: 5px;">raw_backend_telemetry.json</h4>
@@ -283,6 +291,26 @@
                         "context": "To hard reset the server, hold the red power button for 10 seconds. Do not unplug the main power cable during this process.",
                         "answer": "To reset, immediately unplug the main power cable from the wall.",
                         "note": "The answer contradicts the context."
+            },
+            "🔎 Context error: Wrong Capital (answer is right)": {
+                        "context": "The capital of Australia is Sydney.",
+                        "answer": "Canberra is the capital city of Australia.",
+                        "note": "The context is wrong and the answer is right. The contextual check flags the answer; the outside-evidence check should show that Wikipedia supports it, pointing at the context."
+            },
+            "🔎 Context error: Wrong Location (answer is right)": {
+                        "context": "The Eiffel Tower is located in Berlin, Germany.",
+                        "answer": "The Eiffel Tower stands in Paris.",
+                        "note": "Same idea with a wrong location in the context."
+            },
+            "🔎 Context error: Answer Repeats the Error": {
+                        "context": "The capital of Australia is Sydney.",
+                        "answer": "Sydney is the capital city of Australia.",
+                        "note": "The answer follows a wrong context, so it passes the contextual check. Tick 'Also check answers that pass the context check' to let outside evidence contradict it."
+            },
+            "🔎 Real hallucination: Wrong Capital": {
+                        "context": "The capital of Australia is Canberra.",
+                        "answer": "Sydney is the capital city of Australia.",
+                        "note": "The context is right and the answer is wrong. Outside evidence should not support the answer."
             }
 };
 
@@ -334,7 +362,7 @@
             const alertBox = document.getElementById('verdict-alert');
             alertBox.className = 'alert alert-error';
             alertBox.textContent = '🚨 SYSTEM FAULT: ' + message;
-            for (const id of ['engine-line', 'warnings', 'experimental-box', 'json-output']) {
+            for (const id of ['engine-line', 'warnings', 'experimental-box', 'world-box', 'verdict-explain', 'json-output']) {
                 document.getElementById(id).replaceChildren();
             }
             document.getElementById('results-container').style.display = 'block';
@@ -372,6 +400,38 @@
             box.appendChild(wrap);
         }
 
+        function renderWorld(world) {
+            const box = document.getElementById('world-box');
+            box.replaceChildren();
+            const wrap = el('div', null, 'exp-box');
+            wrap.appendChild(el('h4', '🌍 Outside-evidence check (Wikipedia)'));
+            if (!world.ran) {
+                const why = world.mode === 'off' ? 'Switched off in the sidebar.'
+                    : "Not needed: the answer follows the context. Tick 'Also check answers that pass the context check' to run it anyway.";
+                wrap.appendChild(el('div', why, 'note'));
+                box.appendChild(wrap);
+                return;
+            }
+            if (world.status === 'unavailable') {
+                const hint = (world.claims.find(c => c.hint) || {}).hint;
+                wrap.appendChild(el('div', 'Could not reach Wikipedia, so nothing could be verified externally. ' + (hint || ''), 'note'));
+            }
+            const table = el('table', null, 'claims');
+            const head = el('tr');
+            for (const name of ['Claim', 'Outside evidence', 'Best passage']) head.appendChild(el('th', name));
+            table.appendChild(head);
+            const labels = { supported: 'supports the claim', contradicted: 'contradicts the claim', no_evidence: 'no clear evidence', unavailable: 'unavailable' };
+            for (const c of world.claims) {
+                const row = el('tr');
+                row.appendChild(el('td', c.claim));
+                row.appendChild(el('td', labels[c.status] || c.status, c.status === 'supported' ? 'flag-no' : (c.status === 'contradicted' ? 'flag-yes' : '')));
+                row.appendChild(el('td', c.source ? c.source + ': ' + c.evidence : '-'));
+                table.appendChild(row);
+            }
+            wrap.appendChild(table);
+            box.appendChild(wrap);
+        }
+
         async function executeScan() {
             const context = ctxInput.value.trim();
             const answer = ansInput.value.trim();
@@ -391,7 +451,8 @@
                 const response = await fetch('/api/verify', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ context, answer, experimental: document.getElementById('exp-toggle').checked })
+                    body: JSON.stringify({ context, answer, experimental: document.getElementById('exp-toggle').checked,
+                        world_check: !document.getElementById('world-toggle').checked ? 'off' : (document.getElementById('world-always').checked ? 'always' : 'auto') })
                 });
                 const data = await response.json();
                 if (!response.ok) {
@@ -407,13 +468,12 @@
                     `Verdict from ${verdict.engine}: score ${verdict.score.toFixed(3)} against threshold τ = ${verdict.threshold_used.toFixed(3)} (flagged when the score is below τ). Threshold source: ${verdict.threshold_source}.`;
 
                 const alertBox = document.getElementById('verdict-alert');
-                if (verdict.is_hallucinated) {
-                    alertBox.className = 'alert alert-error';
-                    alertBox.textContent = '🚨 CRITICAL RISK: The AI hallucinated or contradicted the secure context.';
-                } else {
-                    alertBox.className = 'alert alert-success';
-                    alertBox.textContent = '✅ CLEARED: The response is consistent with the provided context.';
-                }
+                const finalVerdict = data.verdict || { level: verdict.is_hallucinated ? 'bad' : 'ok', label: verdict.is_hallucinated ? 'Flagged by the context check' : 'CLEARED', explanation: '' };
+                const levelClass = { ok: 'alert alert-success', warn: 'alert alert-warn', bad: 'alert alert-error' }[finalVerdict.level] || 'alert';
+                const levelIcon = { ok: '✅ ', warn: '⚠️ ', bad: '🚨 ' }[finalVerdict.level] || '';
+                alertBox.className = levelClass;
+                alertBox.textContent = levelIcon + finalVerdict.label;
+                document.getElementById('verdict-explain').textContent = finalVerdict.explanation;
 
                 const warnings = document.getElementById('warnings');
                 warnings.replaceChildren();
@@ -423,6 +483,7 @@
                 }
                 for (const text of notes) warnings.appendChild(el('div', 'ℹ️ ' + text, 'alert alert-warn'));
 
+                renderWorld(data.world);
                 renderExperimental(data.experimental);
                 document.getElementById('json-output').textContent = JSON.stringify(data, null, 2);
                 resultsDiv.style.display = 'block';

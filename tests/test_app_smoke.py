@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_module  # noqa: E402
 from halludetect.calibration import LogisticCalibrator  # noqa: E402
+from tests.test_external import CANBERRA, fetcher, wiki_reply  # noqa: E402
+from tests.test_external import StubDetector as WorldDetector  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,7 +106,7 @@ def test_the_page_is_served_and_has_no_hard_coded_results():
     html = _state().get("/").text
     assert "Nova" in html
     assert "0.991" not in html and "active_engine" not in html and "Mock" not in html
-    assert "does not check real-world truth" in html
+    assert "not real-world truth" in html
 
 
 def test_every_element_the_page_script_uses_exists_in_the_page():
@@ -135,3 +137,54 @@ def test_demo_scenarios_are_well_formed_and_cover_safe_borderline_and_risk_cases
     assert sum(k.startswith("✅") for k in keys) >= 4 and sum(k.startswith("⚠️") for k in keys) >= 2 and sum(k.startswith("🚨") for k in keys) >= 3
     for key in keys:
         assert scenarios[key]["context"].strip() and scenarios[key]["answer"].strip() and scenarios[key]["note"].strip(), key
+
+
+def test_the_response_carries_the_combined_verdict_and_the_outside_check():
+    clear = _state(StubDetector(score=0.95)).post("/api/verify", json=BODY).json()
+    assert clear["verdict"]["category"] == "cleared" and clear["world"]["ran"] is False
+    flagged = _state(StubDetector(score=0.3)).post("/api/verify", json=BODY).json()     # this stub has no NLI model
+    assert flagged["verdict"]["category"] == "unverified" and flagged["world"]["status"] == "unavailable"
+    off = _state(StubDetector(score=0.3)).post("/api/verify", json={**BODY, "world_check": "off"}).json()
+    assert off["world"]["status"] is None and off["world"]["ran"] is False and off["verdict"]["category"] == "unverified"
+
+
+def test_a_wrong_context_is_told_apart_from_a_hallucination():
+    client = _state(WorldDetector())
+    app_module.app.state.world_fetch = fetcher(wiki_reply(CANBERRA))
+    try:
+        wrong_context = client.post("/api/verify", json={"context": "The capital of Australia is Sydney.",
+                                                         "answer": "Canberra is the capital city of Australia."}).json()
+        hallucination = client.post("/api/verify", json={"context": "The capital of Australia is Canberra.",
+                                                         "answer": "Sydney is the capital city of Australia."}).json()
+        repeats = client.post("/api/verify", json={"context": "The capital of Australia is Sydney.", "answer": "Sydney is the capital city of Australia.",
+                                                   "world_check": "always"}).json()
+    finally:
+        app_module.app.state.world_fetch = None
+    assert wrong_context["verdict"]["category"] == "context_conflict" and wrong_context["verdict"]["level"] == "warn"
+    assert hallucination["verdict"]["category"] == "hallucination" and hallucination["verdict"]["level"] == "bad"
+    assert repeats["verdict"]["category"] == "cleared_context_suspect"
+    assert wrong_context["world"]["claims"][0]["source"] == "Canberra"
+
+
+def test_oversized_input_and_bad_modes_are_rejected():
+    client = _state(StubDetector())
+    too_long = client.post("/api/verify", json={"context": "x " * (app_module.MAX_CONTEXT_CHARS // 2 + 5), "answer": "short"})
+    assert too_long.status_code == 413 and "too long" in too_long.json()["detail"]
+    assert client.post("/api/verify", json={**BODY, "world_check": "sometimes"}).status_code == 400
+
+
+def test_lite_mode_runs_only_the_main_check_and_says_so():
+    claims = StubClaims()
+    client = _state(WorldDetector(), claims, {"best_aggregation": "min_entail", "best_threshold": 0.5})
+    app_module.app.state.world_fetch = fetcher(wiki_reply(CANBERRA))
+    app_module.app.state.lite = True
+    try:
+        reply = client.post("/api/verify", json={"context": "The capital of Australia is Sydney.",
+                                                 "answer": "Canberra is the capital city of Australia."}).json()
+        assert client.get("/health").json()["lite"] is True
+    finally:
+        app_module.app.state.lite = False
+        app_module.app.state.world_fetch = None
+    assert reply["world"]["ran"] is False and reply["verdict"]["category"] == "unverified"       # no outside check in lite mode
+    assert reply["experimental"]["available"] is False and "Lite mode" in reply["experimental"]["reason"] and claims.calls == 0
+    assert any("Lite mode" in w for w in reply["warnings"])
