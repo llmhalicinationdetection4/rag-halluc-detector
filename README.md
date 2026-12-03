@@ -249,3 +249,40 @@ The same model on the Phase 2 injected errors (pair accuracy, 0.5 = no signal; *
 ## Future scope
 Knowledge-graph support for multi-hop claims, domain fine-tuning, multilingual verification,
 live RAG gating, drift monitoring.
+
+## Outside-evidence check: world-eval results (v1.0)
+
+Source: `results/world_check_suite.csv` and `results/world_check_summary.csv`,
+run on Kaggle with `python -m halludetect world-eval --mode always`.
+The suite has 24 hand-written cases (6 facts × 4 groups). Thresholds were fixed
+in advance (SUPPORT_TAU 0.90, CONTRA_TAU 0.80) and were not tuned on this suite.
+
+| Group | Setup | Cases | Strict acc. | Lenient acc. | Context flagged |
+|---|---|---|---|---|---|
+| A | context right, answer right | 6 | 0.833 | 0.833 | 0.0 |
+| B | context wrong, answer right | 6 | 0.667 | 0.667 | 1.0 |
+| C | context right, answer wrong | 6 | 0.667 | 0.833 | 1.0 |
+| E | context wrong, answer repeats it | 6 | 0.333 | 0.333 | 0.0 |
+| All | | 24 | 0.625 | 0.667 | 0.5 |
+
+Strict accuracy requires the exact expected label. Lenient accuracy also accepts
+`unverified` for group C.
+
+### Known failures (reported as they are)
+- **A5** (correct answer, "water boils at 100 °C"): labelled `cleared_context_suspect`.
+  The outside check matched the "Celsius" page (off-topic), contradicted the claim
+  (p_contra 0.993).
+- **C1** (wrong answer, "Sydney is the capital"): labelled `context_conflict`.
+  The outside check matched "Greater Sydney" and returned `supported`
+  (p_entail 0.990, p_contra 0.998). Both scores were high; the code checks support first.
+- **E1** (wrong context, answer repeats it): labelled `cleared`.
+  The outside check matched "Australian Capital Territory" and returned `supported`
+  (p_entail 0.928, p_contra 0.998). Same cause as C1.
+- **B5, B6, E5, E6**: outside lookups returned `unavailable` (network/DNS on Kaggle),
+  so the answer was labelled `unverified` or `cleared`.
+- **C4, E4**: lookup returned `no_evidence`.
+
+### Limitations
+- 24 hand-written cases: a demonstration, not a measured accuracy.
+- Wikipedia retrieval takes the top page, which is sometimes off-topic.
+- Network failures change the labels, so results depend on the lookup working.

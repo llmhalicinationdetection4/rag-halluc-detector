@@ -1,0 +1,6 @@
+group,cases,strict_accuracy,lenient_accuracy,context_flagged
+A,6,0.833,0.833,0.0
+B,6,0.667,0.667,1.0
+C,6,0.667,0.833,1.0
+E,6,0.333,0.333,0.0
+ALL,24,0.625,0.667,0.5
