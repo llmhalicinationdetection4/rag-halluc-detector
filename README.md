@@ -12,7 +12,7 @@ the tool scores factual consistency and flags answers that are unsupported or co
 | 3 | Claim-level verifier, tuned on train, evaluated per task, ablations (`phase3`, `ablate`) | done (results below) |
 | 4 | Calibration (ECE), abstention, latency (`phase4`) | done (results below) |
 | 4b | Combined HHEM + claim-level model (`ensemble`) | done (results below); not adopted, HHEM stays the verdict |
-| 4c | Outside-evidence check for wrong contexts (`world-eval`) | code done; suite run pending |
+| 4c | Outside-evidence check for wrong contexts (`world-eval`) | done; first suite run (v1.0) reported below, 4 of 24 lookups failed on network errors |
 | 5 | Dashboard: FastAPI (`app.py`) + `index.html` | done; HHEM gives the verdict, the claim-level verifier is shown as experimental |
 
 Every number in the Results section is generated from the CSV/JSON files in `results/`; none is a placeholder.
@@ -270,7 +270,7 @@ Strict accuracy requires the exact expected label. Lenient accuracy also accepts
 
 ### Known failures (reported as they are)
 - **A5** (correct answer, "water boils at 100 °C"): labelled `cleared_context_suspect`.
-  The outside check matched the "Celsius" page (off-topic), contradicted the claim
+  The outside check matched the "Celsius" page and contradicted the claim (the reason was not investigated)
   (p_contra 0.993).
 - **C1** (wrong answer, "Sydney is the capital"): labelled `context_conflict`.
   The outside check matched "Greater Sydney" and returned `supported`
@@ -278,11 +278,16 @@ Strict accuracy requires the exact expected label. Lenient accuracy also accepts
 - **E1** (wrong context, answer repeats it): labelled `cleared`.
   The outside check matched "Australian Capital Territory" and returned `supported`
   (p_entail 0.928, p_contra 0.998). Same cause as C1.
-- **B5, B6, E5, E6**: outside lookups returned `unavailable` (network/DNS on Kaggle),
+- **B5, B6, E5, E6**: outside lookups returned `unavailable` (a network error on Kaggle; the error text was not saved in this run, so the exact cause, e.g. DNS or rate limiting, is not known; these four cases use the same answer text, and so the same search, as cases that did work),
   so the answer was labelled `unverified` or `cleared`.
 - **C4, E4**: lookup returned `no_evidence`.
 
 ### Limitations
 - 24 hand-written cases: a demonstration, not a measured accuracy.
-- Wikipedia retrieval takes the top page, which is sometimes off-topic.
+- Retrieval uses keyword search for up to 3 Wikipedia intro passages and keeps the passage chunk that the NLI model rates as most supporting; it can pick a passage about a related topic.
 - Network failures change the labels, so results depend on the lookup working.
+### Changes made after the v1.0 suite run (not yet evaluated)
+The v1.0 results above were produced before these code changes; the two `results/world_check_*.csv` files should be renamed `*_v1.0.csv` before re-running so both runs are kept.
+- **Conflicting-evidence rule:** if one claim has P(entailment) >= 0.90 and P(contradiction) >= 0.80 at the same time (as in C1 and E1, where the "Greater Sydney" and "Australian Capital Territory" passages were used), the claim is now `conflicting` and counts as no clear evidence, so the verdict stays `unverified` instead of a misleading `context_conflict`. This rule was added after seeing the C1/E1 results; the two thresholds themselves were not changed.
+- **Reproducibility and robustness:** Wikipedia replies are cached on disk (`results/cache/wikipedia`), failed requests are retried 3 times with growing waits, live requests are spaced at least 0.25 s apart, and the suite CSV has a `world_error` column. Re-running `world-eval` repeats only the lookups that failed.
+- The dashboard also uses the cache, so a claim looked up once works again offline.

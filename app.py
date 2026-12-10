@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
-from halludetect.external import assess  # noqa: E402
+from halludetect.external import assess, cached_fetch  # noqa: E402
 
 RESULTS = ROOT / "results"
 MAX_CONTEXT_CHARS = 20000  # a larger paste would make a scan very slow on a laptop
@@ -54,6 +54,8 @@ async def lifespan(app: FastAPI):
     except Exception as err:  # noqa: BLE001
         app.state.errors.append(f"detector: {type(err).__name__}: {err}")
 
+    if app.state.world_fetch is None:  # repeated claims are answered from disk (also works offline for claims seen before)
+        app.state.world_fetch = cached_fetch(RESULTS / "cache" / "wikipedia")
     summary = _read_json(RESULTS / "phase3_summary.json")
     if not app.state.lite and app.state.detector is not None and summary and "best_aggregation" in summary and "best_threshold" in summary:
         try:

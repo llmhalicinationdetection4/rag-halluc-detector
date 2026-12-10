@@ -194,3 +194,83 @@ def test_world_eval_runs_end_to_end_with_stand_ins(tmp_path):
     australia = cases[cases.id.str.endswith("1")].set_index("id")
     assert australia.loc["B1", "predicted"] == "context_conflict" and australia.loc["C1", "predicted"] == "hallucination"
     assert australia.loc["E1", "predicted"] == "cleared_context_suspect" and australia.loc["A1", "predicted"] in ("cleared", "unverified")
+
+
+class SplitEvidenceNLI:
+    """Support from a chunk about 'Greater Sydney', contradiction from a chunk about Canberra: the evidence points both ways."""
+
+    tokenizer = None
+
+    def predict_proba(self, pairs):
+        return np.array([[0.95, 0.03, 0.02] if "greater" in chunk.lower() else [0.02, 0.08, 0.90] for chunk, _ in pairs])
+
+
+def test_support_and_contradiction_at_once_is_not_reported_as_support():
+    reply = wiki_reply(("Greater Sydney", "Greater Sydney is the capital city of New South Wales."), CANBERRA)
+    item = check_claims(["Sydney is the capital city of Australia."], SplitEvidenceNLI(), fetch=fetcher(reply))[0]
+    assert item["p_entail"] >= 0.9 and item["p_contra"] >= 0.8 and item["status"] == "conflicting"
+    assert world_status([item]) == "no_evidence" and combine(True, world_status([item]))["category"] == "unverified"
+    det = StubDetector(nli=SplitEvidenceNLI())
+    out = assess(det, "The capital of Australia is Canberra.", "Sydney is the capital city of Australia.", mode="auto", fetch=fetcher(reply))
+    assert out["verdict"]["category"] == "unverified"                      # stays red instead of a misleading amber
+
+
+def test_cached_fetch_answers_repeats_from_disk_and_never_caches_failures(tmp_path):
+    calls = []
+
+    def live(url):
+        calls.append(url)
+        return "reply for " + url
+    fetch = external.cached_fetch(tmp_path / "wiki", live)
+    assert fetch("u1") == "reply for u1" and fetch("u1") == "reply for u1" and fetch("u2") == "reply for u2"
+    assert calls == ["u1", "u2"] and len(list((tmp_path / "wiki").glob("*.json"))) == 2
+
+    def broken(url):
+        raise OSError("offline")
+    flaky = external.cached_fetch(tmp_path / "wiki2", broken)
+    for _ in range(2):
+        try:
+            flaky("u3")
+        except OSError:
+            pass
+    assert not (tmp_path / "wiki2").exists() or not list((tmp_path / "wiki2").glob("*.json"))   # nothing cached from a failure
+
+
+def test_retries_wait_longer_each_time():
+    delays = []
+
+    class FakeTime:
+        sleep = staticmethod(lambda d: delays.append(d))
+        monotonic = staticmethod(lambda: 0.0)
+    real_time, real_delay = external.time, external.RETRY_DELAY
+    external.time, external.RETRY_DELAY = FakeTime, 1.0
+    try:
+        def broken(url):
+            raise OSError("offline")
+        pages, error = search_wikipedia("Canberra is the capital of Australia", fetch=broken)
+    finally:
+        external.time, external.RETRY_DELAY = real_time, real_delay
+    assert pages == [] and "offline" in error and delays == [1.0, 2.0, 4.0]
+
+
+def test_world_eval_reuses_cached_lookups_and_records_failures(tmp_path):
+    real = external.default_fetch
+    state = {"online": True, "calls": 0}
+
+    def fake_wikipedia(url):
+        state["calls"] += 1
+        if not state["online"]:
+            raise OSError("getaddrinfo failed")
+        return wiki_reply(CANBERRA)
+    external.default_fetch, external.RETRY_DELAY = fake_wikipedia, 0
+    try:
+        first = run_world_eval(StubDetector(), out_dir=tmp_path)
+        calls_after_first = state["calls"]
+        state["online"] = False                                           # a second run must not need the network
+        second = run_world_eval(StubDetector(), out_dir=tmp_path)
+    finally:
+        external.default_fetch = real
+    assert calls_after_first > 0 and state["calls"] == calls_after_first
+    assert "world_error" in first["cases"].columns and first["cases"].world_error.isna().all()
+    assert (second["cases"].predicted == first["cases"].predicted).all()
+    assert (tmp_path / "cache" / "wikipedia").exists()

@@ -15,9 +15,11 @@ below are fixed in advance (not tuned on any data); the check needs internet acc
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
+from pathlib import Path
 import urllib.parse
 import urllib.request
 
@@ -29,8 +31,10 @@ SUPPORT_TAU = 0.90   # a claim counts as supported by outside evidence at or abo
 CONTRA_TAU = 0.80    # ... and as contradicted at or above this P(contradiction)
 MAX_CLAIMS = 3       # claims checked per answer (keeps the scan fast)
 MAX_EXTRACT_CHARS = 2500
-RETRIES = 2          # extra attempts after a network error
-RETRY_DELAY = 1.0    # seconds between attempts
+RETRIES = 3          # extra attempts after a network error (waits RETRY_DELAY, 2x, 4x ... seconds)
+RETRY_DELAY = 1.0
+MIN_INTERVAL = 0.25  # politeness: at least this many seconds between live Wikipedia requests
+_last_request = [0.0]
 
 _STOP = {"the", "a", "an", "is", "are", "was", "were", "be", "been", "of", "in", "on", "at", "to", "for", "by", "with", "and", "or",
          "it", "its", "this", "that", "these", "those", "as", "from", "which", "who", "has", "have", "had", "than", "then", "there",
@@ -38,6 +42,10 @@ _STOP = {"the", "a", "an", "is", "are", "was", "were", "be", "been", "of", "in",
 
 
 def default_fetch(url: str, timeout: float = 8.0) -> str:
+    wait = MIN_INTERVAL - (time.monotonic() - _last_request[0])
+    if wait > 0:
+        time.sleep(wait)
+    _last_request[0] = time.monotonic()
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (fixed https Wikipedia host)
         return response.read().decode("utf-8")
@@ -71,6 +79,24 @@ def _parse_pages(data: dict, k: int) -> list[dict]:
             for p in ordered if (p.get("extract") or "").strip()][:k]
 
 
+def cached_fetch(cache_dir, fetch=None):
+    """Wrap a fetch function with an on-disk cache of successful replies (one small file per request URL).
+    A repeated question is answered from disk, so a re-run gives the same evidence, works offline for known claims, and
+    does not hit Wikipedia again. Failed requests are never cached."""
+    fetch = fetch or default_fetch
+    cache_dir = Path(cache_dir)
+
+    def wrapped(url: str) -> str:
+        path = cache_dir / (hashlib.sha1(url.encode("utf-8")).hexdigest() + ".json")
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+        text = fetch(url)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return text
+    return wrapped
+
+
 def _fetch_with_retry(fetch, url: str):
     last = None
     for attempt in range(RETRIES + 1):
@@ -79,7 +105,7 @@ def _fetch_with_retry(fetch, url: str):
         except (OSError, TimeoutError) as err:  # URLError, DNS failures and timeouts are OSErrors
             last = err
             if attempt < RETRIES:
-                time.sleep(RETRY_DELAY)
+                time.sleep(RETRY_DELAY * (2 ** attempt))
     raise last
 
 
@@ -115,7 +141,8 @@ def search_wikipedia(claim: str, k: int = 3, fetch=None) -> tuple[list[dict], st
 
 def check_claims(claims: list[str], nli, k: int = 3, support_tau: float = SUPPORT_TAU, contra_tau: float = CONTRA_TAU,
                  fetch=None, chunk_size: int = 256, stride: int = 128) -> list[dict]:
-    """Per claim: status supported | contradicted | no_evidence | unavailable, the scores, and the best evidence passage."""
+    """Per claim: status supported | contradicted | conflicting | no_evidence | unavailable, the scores, and the best evidence passage.
+    'conflicting' (support and contradiction both over their thresholds) is treated like no_evidence by world_status."""
     from halludetect.verifiers.claim_level import chunk_context
 
     results = []
@@ -133,8 +160,11 @@ def check_claims(claims: list[str], nli, k: int = 3, support_tau: float = SUPPOR
             best = int(np.argmax(probs[:, 0]))
             item.update(p_entail=float(probs[best, 0]), p_contra=float(probs[:, 2].max()),
                         source=owners[best][0], evidence=owners[best][1][:300])
-            item["status"] = ("supported" if item["p_entail"] >= support_tau
-                              else "contradicted" if item["p_contra"] >= contra_tau else "no_evidence")
+            if item["p_entail"] >= support_tau and item["p_contra"] >= contra_tau:
+                item["status"] = "conflicting"  # strong support and strong contradiction at once: the evidence does not settle it
+            else:
+                item["status"] = ("supported" if item["p_entail"] >= support_tau
+                                  else "contradicted" if item["p_contra"] >= contra_tau else "no_evidence")
         results.append(item)
     return results
 
@@ -148,7 +178,7 @@ def world_status(items: list[dict]) -> str:
         return "contradicted"
     if all(s == "supported" for s in statuses):
         return "supported"
-    return "no_evidence"
+    return "no_evidence"  # includes 'conflicting' claims
 
 
 def combine(context_flagged: bool, world: str | None) -> dict:

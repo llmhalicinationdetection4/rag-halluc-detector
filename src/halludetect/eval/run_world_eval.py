@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from halludetect.external import assess
+from halludetect.external import assess, cached_fetch
 
 
 def read_suite(path) -> list[dict]:
@@ -36,6 +36,8 @@ def run_world_eval(detector=None, suite_path=None, fetch=None, out_dir=None, mod
 
         detector = Detector(use_nli=True, use_hhem=True)
 
+    if fetch is None:  # live Wikipedia, with an on-disk cache so a re-run reuses every lookup that already succeeded
+        fetch = cached_fetch(out_dir / "cache" / "wikipedia")
     rows = []
     for case in read_suite(suite_path):
         out = assess(detector, case["context"], case["answer"], mode=mode, fetch=fetch)
@@ -47,7 +49,8 @@ def run_world_eval(detector=None, suite_path=None, fetch=None, out_dir=None, mod
                      "hhem_score": round(primary["score"], 3), "context_flagged": bool(primary["flagged"]),
                      "world_status": out["world"]["status"], "world_p_entail": round(claims[0]["p_entail"], 3) if claims else None,
                      "world_p_contra": round(claims[0]["p_contra"], 3) if claims else None,
-                     "world_source": claims[0]["source"] if claims else None, "answer": case["answer"], "context": case["context"]})
+                     "world_source": claims[0]["source"] if claims else None,
+                     "world_error": (claims[0].get("error") if claims else None), "answer": case["answer"], "context": case["context"]})
     df = pd.DataFrame(rows)
     df.to_csv(out_dir / "world_check_suite.csv", index=False)
     summary = (df.groupby("group").agg(cases=("id", "count"), strict_accuracy=("strict_ok", "mean"), lenient_accuracy=("lenient_ok", "mean"),
@@ -59,5 +62,9 @@ def run_world_eval(detector=None, suite_path=None, fetch=None, out_dir=None, mod
     print(summary.to_string(index=False))
     print("\nWhat each case produced:")
     print(df[["id", "description", "expected", "predicted", "hhem_score", "world_status"]].to_string(index=False))
+    n_unavailable = int((df.world_status == "unavailable").sum())
+    if n_unavailable:
+        print(f"\n[warn] {n_unavailable} case(s) could not be checked because Wikipedia was unreachable (see the world_error column). "
+              "Run `world-eval` again: lookups that worked are cached, so only the failed ones are repeated.")
     print(f"\nSaved world_check_suite.csv and world_check_summary.csv in {out_dir}")
     return {"cases": df, "summary": summary}

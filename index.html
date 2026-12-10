@@ -420,7 +420,7 @@
             const head = el('tr');
             for (const name of ['Claim', 'Outside evidence', 'Best passage']) head.appendChild(el('th', name));
             table.appendChild(head);
-            const labels = { supported: 'supports the claim', contradicted: 'contradicts the claim', no_evidence: 'no clear evidence', unavailable: 'unavailable' };
+            const labels = { supported: 'supports the claim', contradicted: 'contradicts the claim', conflicting: 'evidence conflicts', no_evidence: 'no clear evidence', unavailable: 'unavailable' };
             for (const c of world.claims) {
                 const row = el('tr');
                 row.appendChild(el('td', c.claim));
