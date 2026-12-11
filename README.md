@@ -12,7 +12,7 @@ the tool scores factual consistency and flags answers that are unsupported or co
 | 3 | Claim-level verifier, tuned on train, evaluated per task, ablations (`phase3`, `ablate`) | done (results below) |
 | 4 | Calibration (ECE), abstention, latency (`phase4`) | done (results below) |
 | 4b | Combined HHEM + claim-level model (`ensemble`) | done (results below); not adopted, HHEM stays the verdict |
-| 4c | Outside-evidence check for wrong contexts (`world-eval`) | done; first suite run (v1.0) reported below, 4 of 24 lookups failed on network errors |
+| 4c | Outside-evidence check for wrong contexts (`world-eval`) | done; v1.0 runs and the latest v1.1 run (all 24 lookups worked) reported below |
 | 5 | Dashboard: FastAPI (`app.py`) + `index.html` | done; HHEM gives the verdict, the claim-level verifier is shown as experimental |
 
 Every number in the Results section is generated from the CSV/JSON files in `results/`; none is a placeholder.
@@ -250,44 +250,71 @@ The same model on the Phase 2 injected errors (pair accuracy, 0.5 = no signal; *
 Knowledge-graph support for multi-hop claims, domain fine-tuning, multilingual verification,
 live RAG gating, drift monitoring.
 
-## Outside-evidence check: world-eval results (v1.0)
+## Outside-evidence check: world-eval results
 
-Source: `results/world_check_suite.csv` and `results/world_check_summary.csv`,
-run on Kaggle with `python -m halludetect world-eval --mode always`.
-The suite has 24 hand-written cases (6 facts × 4 groups). Thresholds were fixed
-in advance (SUPPORT_TAU 0.90, CONTRA_TAU 0.80) and were not tuned on this suite.
+Sources: `results/world_check_suite.csv` and `results/world_check_summary.csv` (code v1.1, the latest run, all 24 lookups worked), and the two earlier runs with the v1.0 code, `results/world_check_*_v1.0_run1.csv` and `*_v1.0_run2.csv`. All were run on Kaggle with `python -m halludetect world-eval --mode always`. The suite has 24 hand-written cases (6 facts × 4 groups). Thresholds were fixed in advance (SUPPORT_TAU 0.90, CONTRA_TAU 0.80) and were not tuned on this suite.
+
+### Latest run (v1.1)
 
 | Group | Setup | Cases | Strict acc. | Lenient acc. | Context flagged |
 |---|---|---|---|---|---|
-| A | context right, answer right | 6 | 0.833 | 0.833 | 0.0 |
-| B | context wrong, answer right | 6 | 0.667 | 0.667 | 1.0 |
-| C | context right, answer wrong | 6 | 0.667 | 0.833 | 1.0 |
-| E | context wrong, answer repeats it | 6 | 0.333 | 0.333 | 0.0 |
-| All | | 24 | 0.625 | 0.667 | 0.5 |
+| A | context right, answer right | 6 | 0.833 | 0.833 | 0.000 |
+| B | context wrong, answer right | 6 | 0.833 | 0.833 | 1.000 |
+| C | context right, answer wrong | 6 | 0.667 | 1.000 | 1.000 |
+| E | context wrong, answer repeats it | 6 | 0.667 | 0.667 | 0.000 |
+| All | | 24 | 0.750 | 0.833 | 0.500 |
 
-Strict accuracy requires the exact expected label. Lenient accuracy also accepts
-`unverified` for group C.
+Strict accuracy requires the exact expected label. Lenient accuracy also accepts `unverified` for group C.
 
-### Known failures (reported as they are)
-- **A5** (correct answer, "water boils at 100 °C"): labelled `cleared_context_suspect`.
-  The outside check matched the "Celsius" page and contradicted the claim (the reason was not investigated)
-  (p_contra 0.993).
-- **C1** (wrong answer, "Sydney is the capital"): labelled `context_conflict`.
-  The outside check matched "Greater Sydney" and returned `supported`
-  (p_entail 0.990, p_contra 0.998). Both scores were high; the code checks support first.
-- **E1** (wrong context, answer repeats it): labelled `cleared`.
-  The outside check matched "Australian Capital Territory" and returned `supported`
-  (p_entail 0.928, p_contra 0.998). Same cause as C1.
-- **B5, B6, E5, E6**: outside lookups returned `unavailable` (a network error on Kaggle; the error text was not saved in this run, so the exact cause, e.g. DNS or rate limiting, is not known; these four cases use the same answer text, and so the same search, as cases that did work),
-  so the answer was labelled `unverified` or `cleared`.
-- **C4, E4**: lookup returned `no_evidence`.
+### The three runs side by side
 
-### Limitations
-- 24 hand-written cases: a demonstration, not a measured accuracy.
-- Retrieval uses keyword search for up to 3 Wikipedia intro passages and keeps the passage chunk that the NLI model rates as most supporting; it can pick a passage about a related topic.
-- Network failures change the labels, so results depend on the lookup working.
-### Changes made after the v1.0 suite run (not yet evaluated)
-The v1.0 results above were produced before these code changes; the two `results/world_check_*.csv` files should be renamed `*_v1.0.csv` before re-running so both runs are kept.
-- **Conflicting-evidence rule:** if one claim has P(entailment) >= 0.90 and P(contradiction) >= 0.80 at the same time (as in C1 and E1, where the "Greater Sydney" and "Australian Capital Territory" passages were used), the claim is now `conflicting` and counts as no clear evidence, so the verdict stays `unverified` instead of a misleading `context_conflict`. This rule was added after seeing the C1/E1 results; the two thresholds themselves were not changed.
+| Run | Code | Lookups unavailable | Strict acc. | Lenient acc. |
+|---|---|---|---|---|
+| v1.0 run 1 | v1.0 | 4 of 24 | 0.625 | 0.667 |
+| v1.0 run 2 | v1.0 | 6 of 24 | 0.625 | 0.792 |
+| v1.1 (latest) | v1.1 | 0 of 24 | 0.750 | 0.833 |
+
+The strict accuracy is higher in the latest run, but this is mostly not an effect of the code. On the 20 cases whose lookup worked in v1.0 run 1, strict accuracy is 15/20 in v1.0 run 1 and 15/20 in the latest run; the other 4 cases had failed lookups in run 1 and were answered this time. The v1.0 run 2 summary is distorted by failed lookups in the same way.
+
+Cases whose label differs between runs (`*` = the outside lookup was unavailable in that run):
+
+| Case | Expected | v1.0 run 1 | v1.0 run 2 | v1.1 (latest) |
+|---|---|---|---|---|
+| B5 | context_conflict | unverified* | unverified* | hallucination |
+| B6 | context_conflict | unverified* | unverified* | context_conflict |
+| C1 | hallucination/unverified | context_conflict | unverified* | unverified |
+| C2 | hallucination/unverified | hallucination | unverified* | hallucination |
+| C3 | hallucination/unverified | hallucination | unverified* | hallucination |
+| E5 | cleared_context_suspect | cleared* | cleared_context_suspect | cleared_context_suspect |
+| E6 | cleared_context_suspect | cleared* | cleared_context_suspect | cleared_context_suspect |
+
+### Known failures in the latest run (reported as they are)
+
+| Case | Expected | Got | Outside status | Page used | P(entail) | P(contra) |
+|---|---|---|---|---|---|---|
+| A5 | cleared | cleared_context_suspect | contradicted | Celsius | 0.362 | 0.993 |
+| B5 | context_conflict | hallucination | contradicted | Celsius | 0.362 | 0.993 |
+| C1 | hallucination/unverified | unverified | no_evidence | Australian Capital Territory | 0.928 | 0.998 |
+| C4 | hallucination/unverified | unverified | no_evidence | GNU General Public License | 0.016 | 0.007 |
+| E1 | cleared_context_suspect | cleared | no_evidence | Australian Capital Territory | 0.928 | 0.998 |
+| E4 | cleared_context_suspect | cleared | no_evidence | GNU General Public License | 0.016 | 0.007 |
+
+- **A5 and B5** (water boils at 100 °C): the outside check used the "Celsius" page and judged the claim contradicted. The reason was not investigated.
+- **C1 and E1**: one claim had both P(entailment) >= 0.90 and P(contradiction) >= 0.80, so the v1.1 rule treats it as `conflicting` and counts it as no clear evidence.
+- **C4 and E4**: the lookup found no clear evidence either way.
+- With no clear evidence, the E cases end as `cleared` (the wrong context is not caught) and the C cases end as `unverified`, which counts as correct only under lenient scoring.
+- **C6 and E6** have the expected label, but the page used was "Great Wall Motor" (a car company), not the Great Wall of China. The label is right; the evidence is not about the right thing.
+
+### Changes made after the v1.0 runs
+
+These were added after seeing the v1.0 results, and the two thresholds were not changed.
+- **Conflicting-evidence rule:** if one claim has P(entailment) >= 0.90 and P(contradiction) >= 0.80 at the same time, the claim is `conflicting` and counts as no clear evidence. This rule was added after seeing the C1/E1 results. In the latest run C1 changes from `context_conflict` (v1.0 run 1) to `unverified`; E1 keeps the same final label (`cleared`, still not the expected one).
 - **Reproducibility and robustness:** Wikipedia replies are cached on disk (`results/cache/wikipedia`), failed requests are retried 3 times with growing waits, live requests are spaced at least 0.25 s apart, and the suite CSV has a `world_error` column. Re-running `world-eval` repeats only the lookups that failed.
 - The dashboard also uses the cache, so a claim looked up once works again offline.
+
+### Limitations
+
+- 24 hand-written cases: a demonstration, not a measured accuracy.
+- Retrieval uses keyword search for up to 3 Wikipedia intro passages and keeps the passage chunk that the NLI model rates as most supporting; it can pick a page about a related topic.
+- Search results are not stable between runs: for example C6 used "Great Green Wall" in v1.0 run 1 and "Great Wall Motor" in the latest run, and C1 used "Greater Sydney" and then "Australian Capital Territory" (see the suite files).
+- Network failures change the labels, so results depend on the lookup working. An earlier v1.1 output (not kept in `results/`) had four lookups (C5, C6, E5, E6) fail with HTTP 429 (too many requests); the latest output differs from it only in those four cases.
