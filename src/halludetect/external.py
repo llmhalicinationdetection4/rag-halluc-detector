@@ -169,6 +169,30 @@ def check_claims(claims: list[str], nli, k: int = 3, support_tau: float = SUPPOR
     return results
 
 
+def diagnose_claim(claim: str, nli, k: int = 3, fetch=None, chunk_size: int = 256, stride: int = 128) -> dict:
+    """Read-only look at ONE claim: every Wikipedia chunk that was found, with its three NLI probabilities.
+
+    check_claims shows the chunk with the largest P(entailment) as the evidence, but takes P(contradiction) from whichever chunk has
+    the largest value, so the two numbers can come from different chunks (even different pages). This lists every chunk and marks
+    both, so a surprising verdict can be explained. It changes no rule and no threshold."""
+    from halludetect.verifiers.claim_level import chunk_context
+
+    official = check_claims([claim], nli, k=k, fetch=fetch, chunk_size=chunk_size, stride=stride)[0]
+    pages, error = search_wikipedia(claim, k, fetch)
+    rows = []
+    for page in pages:
+        for j, chunk in enumerate(chunk_context(page["extract"], getattr(nli, "tokenizer", None), chunk_size, stride)):
+            rows.append({"page": page["title"], "chunk": j, "text": chunk})
+    if rows:
+        probs = np.asarray(nli.predict_proba([(r["text"], claim) for r in rows]), dtype=float)  # entailment, neutral, contradiction
+        best, worst = int(np.argmax(probs[:, 0])), int(np.argmax(probs[:, 2]))
+        for i, (row, prob) in enumerate(zip(rows, probs)):
+            row.update(p_entail=float(prob[0]), p_neutral=float(prob[1]), p_contra=float(prob[2]),
+                       shown_as_evidence=i == best, gave_p_contra=i == worst)
+    return {"claim": claim, "status": official["status"], "p_entail": official["p_entail"], "p_contra": official["p_contra"],
+            "error": official["error"] or error, "rows": rows}
+
+
 def world_status(items: list[dict]) -> str:
     """One status for the whole answer: any contradicted claim -> contradicted; all supported -> supported."""
     statuses = [i["status"] for i in items]

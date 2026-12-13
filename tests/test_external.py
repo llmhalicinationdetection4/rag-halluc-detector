@@ -3,13 +3,14 @@ import re
 
 import numpy as np
 
-from halludetect.eval.run_world_eval import read_suite, run_world_eval
+from halludetect.eval.run_world_eval import read_suite, run_world_diagnose, run_world_eval
 import halludetect.external as external
 from halludetect.external import (
     MAX_CLAIMS,
     assess,
     check_claims,
     combine,
+    diagnose_claim,
     explain_error,
     key_terms,
     search_wikipedia,
@@ -274,3 +275,53 @@ def test_world_eval_reuses_cached_lookups_and_records_failures(tmp_path):
     assert "world_error" in first["cases"].columns and first["cases"].world_error.isna().all()
     assert (second["cases"].predicted == first["cases"].predicted).all()
     assert (tmp_path / "cache" / "wikipedia").exists()
+
+
+class KeywordNLI:
+    """Chunks containing 'alpha' only partly support the claim; every other chunk strongly contradicts it."""
+
+    tokenizer = None
+
+    def predict_proba(self, pairs):
+        return np.array([[0.30, 0.50, 0.20] if "alpha" in chunk else [0.02, 0.03, 0.95] for chunk, claim in pairs])
+
+
+def test_diagnose_marks_the_chunk_shown_and_the_chunk_that_gave_the_contradiction():
+    fetch = fetcher(wiki_reply(("Page A", "alpha passage"), ("Page B", "beta passage")))
+    claim = "Water boils at 100 degrees."
+    out = diagnose_claim(claim, KeywordNLI(), fetch=fetch)
+    official = check_claims([claim], KeywordNLI(), fetch=fetch)[0]
+    assert [r["page"] for r in out["rows"]] == ["Page A", "Page B"]
+    assert [r["page"] for r in out["rows"] if r["shown_as_evidence"]] == ["Page A"]
+    assert [r["page"] for r in out["rows"] if r["gave_p_contra"]] == ["Page B"]    # the two numbers come from different pages
+    assert out["status"] == official["status"] == "contradicted" and official["source"] == "Page A"
+    assert out["p_entail"] == official["p_entail"] == 0.30 and out["p_contra"] == official["p_contra"] == 0.95
+    assert out["error"] is None and out["rows"][1]["p_neutral"] == 0.03
+
+
+def test_diagnose_reports_no_page_and_network_errors_without_raising():
+    external.RETRY_DELAY = 0
+    none = diagnose_claim("Water boils at 100 degrees.", KeywordNLI(), fetch=fetcher(wiki_reply()))
+    assert none["rows"] == [] and none["status"] == "no_evidence" and none["error"] is None
+
+    def broken(url):
+        raise OSError("offline")
+    down = diagnose_claim("Water boils at 100 degrees.", KeywordNLI(), fetch=broken)
+    assert down["rows"] == [] and down["status"] == "unavailable" and "offline" in down["error"]
+
+
+def test_run_world_diagnose_saves_every_chunk_and_refuses_without_an_nli_model(tmp_path):
+    fetch = fetcher(wiki_reply(("Page A", "alpha passage"), ("Page B", "beta passage")))
+    out = run_world_diagnose("Water boils at 100 degrees.", StubDetector(nli=KeywordNLI()), fetch=fetch, out_dir=tmp_path)
+    assert out["status"] == "contradicted"
+    import pandas as pd
+
+    df = pd.read_csv(tmp_path / "world_diagnose.csv")
+    assert list(df.page) == ["Page A", "Page B"] and list(df.shown_as_evidence) == [True, False] and list(df.gave_p_contra) == [False, True]
+    assert {"claim", "p_entail", "p_neutral", "p_contra", "text"} <= set(df.columns)
+    try:
+        run_world_diagnose("Water boils at 100 degrees.", StubDetector(nli=None), fetch=fetch, out_dir=tmp_path)
+    except RuntimeError as err:
+        assert "NLI" in str(err)
+    else:
+        raise AssertionError("expected a RuntimeError when no NLI model is loaded")

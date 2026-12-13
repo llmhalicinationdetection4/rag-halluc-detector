@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from halludetect.external import assess, cached_fetch
+from halludetect.external import assess, cached_fetch, diagnose_claim, explain_error
 
 
 def read_suite(path) -> list[dict]:
@@ -68,3 +68,56 @@ def run_world_eval(detector=None, suite_path=None, fetch=None, out_dir=None, mod
               "Run `world-eval` again: lookups that worked are cached, so only the failed ones are repeated.")
     print(f"\nSaved world_check_suite.csv and world_check_summary.csv in {out_dir}")
     return {"cases": df, "summary": summary}
+
+
+def _printable(text: str) -> str:
+    """Text that the console can show (a Windows console may not know every character of a Wikipedia passage)."""
+    import sys
+
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(encoding, errors="replace").decode(encoding)
+
+
+def run_world_diagnose(claim: str, detector=None, fetch=None, out_dir=None) -> dict:
+    """Print and save every Wikipedia chunk found for one claim with its NLI scores. Read-only: no rule or threshold changes.
+
+    Explains a surprising outside-evidence verdict: the chunk shown as evidence and the chunk that gave P(contradiction) can differ."""
+    import textwrap
+
+    from halludetect.config import load_config
+
+    cfg = load_config()
+    out_dir = Path(out_dir or cfg.eval.results_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if detector is None:
+        from halludetect.service import Detector
+
+        detector = Detector(use_nli=True, use_hhem=False)
+    if getattr(detector, "nli", None) is None:
+        raise RuntimeError("The NLI model is not loaded, so nothing can be diagnosed.")
+    if fetch is None:
+        fetch = cached_fetch(out_dir / "cache" / "wikipedia")
+    out = diagnose_claim(claim, detector.nli, fetch=fetch)
+
+    print(f"Claim: {_printable(claim)}")
+    print(f"Result with the dashboard's rule: status={out['status']}, P(entail)={out['p_entail']:.3f}, P(contra)={out['p_contra']:.3f}")
+    if out["error"]:
+        print(f"[warn] Wikipedia lookup problem: {_printable(str(out['error']))} ({explain_error(out['error'])})")
+    if not out["rows"]:
+        print("No Wikipedia passage was found for this claim.")
+        return out
+    df = pd.DataFrame([{**{k: v for k, v in r.items() if k != "text"}, "text": r["text"]} for r in out["rows"]])
+    df.insert(0, "claim", claim)
+    for col in ("p_entail", "p_neutral", "p_contra"):
+        df[col] = df[col].round(3)
+    df.to_csv(out_dir / "world_diagnose.csv", index=False)
+    print("\nEvery chunk found (E = shown as 'Best passage' = largest P(entailment); C = gave P(contradiction) = largest P(contradiction)):")
+    table = df[["page", "chunk", "p_entail", "p_neutral", "p_contra"]].copy()
+    table["mark"] = ["".join(m for m, flag in (("E", e), ("C", c)) if flag) for e, c in zip(df.shown_as_evidence, df.gave_p_contra)]
+    print(_printable(table.to_string(index=False)))
+    for _, row in df[df.shown_as_evidence | df.gave_p_contra].iterrows():
+        marks = " and ".join(m for m, flag in (("shown as evidence (E)", row.shown_as_evidence), ("gave P(contradiction) (C)", row.gave_p_contra)) if flag)
+        print(f"\n--- {row.page}, chunk {row.chunk}: {marks}")
+        print(_printable(textwrap.fill(row.text, width=110)))
+    print(f"\nSaved world_diagnose.csv in {out_dir} (it is overwritten by the next run).")
+    return out

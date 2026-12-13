@@ -48,6 +48,7 @@ python -m halludetect phase4                    # Phase 4: calibration, abstenti
 python -m halludetect ensemble                  # Phase 4b: HHEM + claim-level combined model (needs `analyze` for the injected part)
 python -m halludetect serve                     # Phase 5: dashboard
 python -m halludetect world-eval                # wrong-context suite (needs internet)
+python -m halludetect world-diagnose "<claim>"  # every Wikipedia chunk found for one claim, with NLI scores (needs internet)
 python -m halludetect figures                   # report figures from results/ -> report/figures/ (needs matplotlib)
 ```
 Other commands: `verify` (one pair, JSON), `eval --dataset demo` (20 handwritten examples, no downloads), `inspect-ragtruth`.
@@ -252,7 +253,7 @@ live RAG gating, drift monitoring.
 
 ## Outside-evidence check: world-eval results
 
-Sources: `results/world_check_suite.csv` and `results/world_check_summary.csv` (code v1.1, the latest run, all 24 lookups worked), and the two earlier runs with the v1.0 code, `results/world_check_*_v1.0_run1.csv` and `*_v1.0_run2.csv`. All were run on Kaggle with `python -m halludetect world-eval --mode always`. The suite has 24 hand-written cases (6 facts × 4 groups). Thresholds were fixed in advance (SUPPORT_TAU 0.90, CONTRA_TAU 0.80) and were not tuned on this suite.
+Sources: `results/world_check_suite.csv` and `results/world_check_summary.csv` (code v1.1, the latest run, all 24 lookups worked), and the two earlier runs with the v1.0 code, `results/world_check_*_v1.0_run1.csv` and `*_v1.0_run2.csv`. Each was produced with `python -m halludetect world-eval --mode always` (the latest on Kaggle). The suite has 24 hand-written cases (6 facts × 4 groups). Thresholds were fixed in advance (SUPPORT_TAU 0.90, CONTRA_TAU 0.80) and were not tuned on this suite.
 
 ### Latest run (v1.1)
 
@@ -299,11 +300,32 @@ Cases whose label differs between runs (`*` = the outside lookup was unavailable
 | E1 | cleared_context_suspect | cleared | no_evidence | Australian Capital Territory | 0.928 | 0.998 |
 | E4 | cleared_context_suspect | cleared | no_evidence | GNU General Public License | 0.016 | 0.007 |
 
-- **A5 and B5** (water boils at 100 °C): the outside check used the "Celsius" page and judged the claim contradicted. The reason was not investigated.
+- **A5 and B5** (water boils at 100 °C): the outside check used the "Celsius" page and judged the claim contradicted. The reason is explained in the failure analysis below.
 - **C1 and E1**: one claim had both P(entailment) >= 0.90 and P(contradiction) >= 0.80, so the v1.1 rule treats it as `conflicting` and counts it as no clear evidence.
 - **C4 and E4**: the lookup found no clear evidence either way.
 - With no clear evidence, the E cases end as `cleared` (the wrong context is not caught) and the C cases end as `unverified`, which counts as correct only under lenient scoring.
 - **C6 and E6** have the expected label, but the page used was "Great Wall Motor" (a car company), not the Great Wall of China. The label is right; the evidence is not about the right thing.
+
+### Failure analysis: the boiling-water cases (A5, B5)
+
+Source: `results/world_diagnose.csv`, made with `python -m halludetect world-diagnose "At sea level, water boils at 100 degrees Celsius."` on the project laptop (CPU) after the runs above. The command is read-only: it lists every Wikipedia chunk found for one claim with its NLI scores and changes no rule or threshold.
+
+| Page | Chunk | P(entail) | P(neutral) | P(contra) | Role |
+|---|---|---|---|---|---|
+| Celsius | 0 | 0.362 | 0.601 | 0.036 | E |
+| Celsius | 1 | 0.042 | 0.945 | 0.014 |  |
+| Anders Celsius | 0 | 0.003 | 0.888 | 0.109 |  |
+| Fahrenheit | 0 | 0.013 | 0.050 | 0.937 |  |
+| Fahrenheit | 1 | 0.001 | 0.005 | 0.994 | C |
+
+E = the chunk shown as the "Best passage" (largest P(entailment)). C = the chunk that gave P(contradiction) (largest P(contradiction)).
+
+- The claim is compared with 5 chunks from 3 Wikipedia pages. The rule shows the chunk with the highest P(entailment) as the evidence (Celsius, chunk 0: 0.362) but takes P(contradiction) from the chunk with the highest value (Fahrenheit, chunk 1: 0.994). These are different chunks on different pages.
+- The Celsius chunk does state that the scale was based on 0 °C for freezing and 100 °C for boiling at 1 atm, but the NLI model rates it only 0.362 entailment (neutral 0.601).
+- The Fahrenheit chunk gives the boiling point of water as 212 °F. A contradiction score of 0.994 against "100 degrees Celsius" is consistent with the NLI model not converting units (212 °F is 100 °C).
+- Result: a correct claim is marked `contradicted`, so A5 ends as `cleared_context_suspect` and B5 as `hallucination`. In the suite file the wrong answer of C5 ("50 degrees Celsius") is also `contradicted` with the same source page (Fahrenheit); the diagnostic was not run on C5. On this fact the check therefore cannot separate the right answer from the wrong one.
+- The laptop gives P(contradiction) 0.994; the Kaggle suite file shows 0.993 for the same claim (a difference of 0.001; the cause was not checked).
+- No rule was changed after this analysis. A possible improvement for future work is to take P(contradiction) only from chunks that also match the claim, or to compare units. It would have to be tested on a new set of cases written before running; changing it now and re-scoring the same 24 cases would not be a clean test.
 
 ### Changes made after the v1.0 runs
 
@@ -311,10 +333,11 @@ These were added after seeing the v1.0 results, and the two thresholds were not 
 - **Conflicting-evidence rule:** if one claim has P(entailment) >= 0.90 and P(contradiction) >= 0.80 at the same time, the claim is `conflicting` and counts as no clear evidence. This rule was added after seeing the C1/E1 results. In the latest run C1 changes from `context_conflict` (v1.0 run 1) to `unverified`; E1 keeps the same final label (`cleared`, still not the expected one).
 - **Reproducibility and robustness:** Wikipedia replies are cached on disk (`results/cache/wikipedia`), failed requests are retried 3 times with growing waits, live requests are spaced at least 0.25 s apart, and the suite CSV has a `world_error` column. Re-running `world-eval` repeats only the lookups that failed.
 - The dashboard also uses the cache, so a claim looked up once works again offline.
+- **`world-diagnose`:** a read-only command that lists every Wikipedia chunk found for one claim with its NLI scores (used for the failure analysis above). It changes no rule or threshold.
 
 ### Limitations
 
 - 24 hand-written cases: a demonstration, not a measured accuracy.
-- Retrieval uses keyword search for up to 3 Wikipedia intro passages and keeps the passage chunk that the NLI model rates as most supporting; it can pick a page about a related topic.
+- Retrieval uses keyword search for up to 3 Wikipedia intro passages and shows the passage chunk that the NLI model rates as most supporting; it can pick a page about a related topic. P(contradiction) is the highest value over all retrieved chunks, so it can come from a different chunk or page than the one shown, and the model does not convert units (see the failure analysis).
 - Search results are not stable between runs: for example C6 used "Great Green Wall" in v1.0 run 1 and "Great Wall Motor" in the latest run, and C1 used "Greater Sydney" and then "Australian Capital Territory" (see the suite files).
 - Network failures change the labels, so results depend on the lookup working. An earlier v1.1 output (not kept in `results/`) had four lookups (C5, C6, E5, E6) fail with HTTP 429 (too many requests); the latest output differs from it only in those four cases.

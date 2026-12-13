@@ -127,6 +127,14 @@ def world_eval_cmd(
     run_world_eval(mode=mode)
 
 
+@app.command("world-diagnose")
+def world_diagnose_cmd(claim: str = typer.Argument(..., help="One claim to look up on Wikipedia, in quotes")):
+    """Show every Wikipedia chunk found for one claim with its NLI scores (read-only; explains a surprising outside-evidence verdict)."""
+    from halludetect.eval.run_world_eval import run_world_diagnose
+
+    run_world_diagnose(claim)
+
+
 @app.command("inspect-ragtruth")
 def inspect_cmd(
     dir: Optional[Path] = typer.Option(None, help="Folder with response.jsonl and source_info.jsonl"),
