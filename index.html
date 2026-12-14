@@ -162,13 +162,13 @@
             <!-- Populated by JS -->
         </div>
         <div style="margin-top: 6px; color: #cbd5e1; font-size: 14px;">
-            <label style="cursor: pointer;"><input type="checkbox" id="exp-toggle" checked style="accent-color: #0ea5e9; margin-right: 8px;">Run the experimental claim-level check (slower)</label>
+            <label style="cursor: pointer;"><input type="checkbox" id="exp-toggle" style="accent-color: #0ea5e9; margin-right: 8px;">Run the experimental claim-level check (slower)</label>
         </div>
         <div style="margin-top: 6px; color: #cbd5e1; font-size: 14px;">
             <label style="cursor: pointer;"><input type="checkbox" id="world-toggle" checked style="accent-color: #0ea5e9; margin-right: 8px;">Outside-evidence check (Wikipedia, needs internet)</label>
         </div>
         <div style="margin-top: 6px; color: #cbd5e1; font-size: 14px;">
-            <label style="cursor: pointer;"><input type="checkbox" id="world-always" style="accent-color: #0ea5e9; margin-right: 8px;">Also check answers that pass the context check (slower)</label>
+            <label style="cursor: pointer;"><input type="checkbox" id="world-always" checked style="accent-color: #0ea5e9; margin-right: 8px;">Also check answers that pass the context check (slower)</label>
         </div>
 
         <hr>
@@ -189,13 +189,14 @@
     <div class="main-content">
         <h1 class="title-glow">🛡️ Nova SLM Guardrail</h1>
         <div class="subtitle">Enterprise Fact-Matching & Risk Engine</div>
-        <div class="note" style="margin-top: -14px;">The main verdict checks whether an answer is consistent with the context you provide, not real-world truth. The optional outside-evidence check (Wikipedia) helps spot a wrong context, but it only covers encyclopaedic facts.</div>
+        <div class="note" style="margin-top: -14px;">The main verdict checks whether an answer is consistent with the context you provide, not real-world truth. The outside-evidence check (Wikipedia) verifies both the context and the answer, and with no context it fact-checks the answer alone, but it only covers encyclopaedic facts.</div>
         <hr>
 
         <div class="input-grid">
             <div>
-                <h4>📄 Ground Truth (Secure Context)</h4>
+                <h4>📄 Ground Truth (Secure Context), optional</h4>
                 <textarea id="context-input"></textarea>
+                <div class="note">Leave this empty to fact-check the answer against Wikipedia alone.</div>
             </div>
             <div>
                 <h4>🤖 Unverified AI Response</h4>
@@ -231,7 +232,9 @@
             <div class="note" id="verdict-explain"></div>
             <div class="note" id="engine-line"></div>
             <div id="warnings"></div>
+            <div id="cross-check"></div>
             <div id="world-box"></div>
+            <div id="world-context-box"></div>
             <div id="experimental-box"></div>
 
             <h4 style="color: #94a3b8; font-size: 0.9rem; margin-bottom: 5px;">raw_backend_telemetry.json</h4>
@@ -305,12 +308,22 @@
             "🔎 Context error: Answer Repeats the Error": {
                         "context": "The capital of Australia is Sydney.",
                         "answer": "Sydney is the capital city of Australia.",
-                        "note": "The answer follows a wrong context, so it passes the contextual check. Tick 'Also check answers that pass the context check' to let outside evidence contradict it."
+                        "note": "The answer follows a wrong context, so it passes the contextual check. The box 'Also check answers that pass the context check' (ticked by default) lets outside evidence contradict it."
             },
             "🔎 Real hallucination: Wrong Capital": {
                         "context": "The capital of Australia is Canberra.",
                         "answer": "Sydney is the capital city of Australia.",
                         "note": "The context is right and the answer is wrong. Outside evidence should not support the answer."
+            },
+            "🌍 Fact-check only: Right Answer": {
+                        "context": "",
+                        "answer": "Canberra is the capital city of Australia.",
+                        "note": "No context is given, so the answer is checked against Wikipedia alone. Wikipedia should support it."
+            },
+            "🌍 Fact-check only: Wrong Answer": {
+                        "context": "",
+                        "answer": "Sydney is the capital city of Australia.",
+                        "note": "No context is given, so the answer is checked against Wikipedia alone. Wikipedia should contradict it."
             }
 };
 
@@ -362,7 +375,7 @@
             const alertBox = document.getElementById('verdict-alert');
             alertBox.className = 'alert alert-error';
             alertBox.textContent = '🚨 SYSTEM FAULT: ' + message;
-            for (const id of ['engine-line', 'warnings', 'experimental-box', 'world-box', 'verdict-explain', 'json-output']) {
+            for (const id of ['engine-line', 'warnings', 'experimental-box', 'world-box', 'world-context-box', 'cross-check', 'verdict-explain', 'json-output']) {
                 document.getElementById(id).replaceChildren();
             }
             document.getElementById('results-container').style.display = 'block';
@@ -400,14 +413,14 @@
             box.appendChild(wrap);
         }
 
-        function renderWorld(world) {
-            const box = document.getElementById('world-box');
+        function renderWorld(world, boxId = 'world-box', title = '🌍 Outside-evidence check: the answer (Wikipedia)', notRun = null) {
+            const box = document.getElementById(boxId);
             box.replaceChildren();
             const wrap = el('div', null, 'exp-box');
-            wrap.appendChild(el('h4', '🌍 Outside-evidence check (Wikipedia)'));
+            wrap.appendChild(el('h4', title));
             if (!world.ran) {
-                const why = world.mode === 'off' ? 'Switched off in the sidebar.'
-                    : "Not needed: the answer follows the context. Tick 'Also check answers that pass the context check' to run it anyway.";
+                const why = notRun || (world.mode === 'off' ? 'Switched off in the sidebar.'
+                    : "Not needed: the answer follows the context. Tick 'Also check answers that pass the context check' to run it anyway.");
                 wrap.appendChild(el('div', why, 'note'));
                 box.appendChild(wrap);
                 return;
@@ -432,14 +445,29 @@
             box.appendChild(wrap);
         }
 
+        function renderCross(cross) {
+            const box = document.getElementById('cross-check');
+            box.replaceChildren();
+            if (!cross || !cross.summary) return;
+            const labels = { supported: 'agrees', contradicted: 'disagrees', conflicting: 'conflicting evidence', no_evidence: 'no clear evidence', unavailable: 'unavailable' };
+            const wrap = el('div', null, 'exp-box');
+            wrap.appendChild(el('h4', '🔀 Both sides checked'));
+            wrap.appendChild(el('div', 'Context vs answer: ' + (cross.context_vs_answer === 'consistent' ? 'consistent' : 'inconsistent')));
+            wrap.appendChild(el('div', 'Context vs outside evidence: ' + (labels[cross.context_vs_outside] || 'not checked')));
+            wrap.appendChild(el('div', 'Answer vs outside evidence: ' + (labels[cross.answer_vs_outside] || 'not checked')));
+            wrap.appendChild(el('div', cross.summary, 'note'));
+            wrap.appendChild(el('div', 'The outside check is a small model and only covers encyclopaedic facts, so treat "probably wrong" as a pointer to review the source, not a final judgement.', 'note'));
+            box.appendChild(wrap);
+        }
+
         async function executeScan() {
             const context = ctxInput.value.trim();
             const answer = ansInput.value.trim();
             const btn = document.getElementById('scan-btn');
             const resultsDiv = document.getElementById('results-container');
 
-            if (!context || !answer) {
-                alert("Please provide both context and answer.");
+            if (!answer) {
+                alert("Please provide the answer.");
                 return;
             }
 
@@ -460,12 +488,21 @@
                     return;
                 }
                 const verdict = data.primary_verdict;
-                document.getElementById('label-score').textContent = 'Consistency Score (' + verdict.engine + ')';
-                document.getElementById('metric-score').textContent = (verdict.score * 100).toFixed(1) + '%';
-                document.getElementById('metric-threshold').textContent = verdict.threshold_used.toFixed(3);
-                document.getElementById('metric-latency').textContent = Math.round(data.latency_ms) + ' ms';
-                document.getElementById('engine-line').textContent =
-                    `Verdict from ${verdict.engine}: score ${verdict.score.toFixed(3)} against threshold τ = ${verdict.threshold_used.toFixed(3)} (flagged when the score is below τ). Threshold source: ${verdict.threshold_source}.`;
+                const answerOnly = data.mode === 'answer_only';
+                if (answerOnly) {
+                    document.getElementById('label-score').textContent = 'Consistency Score';
+                    document.getElementById('metric-score').textContent = 'no context';
+                    document.getElementById('metric-threshold').textContent = '-';
+                    document.getElementById('metric-latency').textContent = Math.round(data.latency_ms) + ' ms';
+                    document.getElementById('engine-line').textContent = 'No context was given, so there is no consistency score. The verdict comes only from outside evidence (Wikipedia).';
+                } else {
+                    document.getElementById('label-score').textContent = 'Consistency Score (' + verdict.engine + ')';
+                    document.getElementById('metric-score').textContent = (verdict.score * 100).toFixed(1) + '%';
+                    document.getElementById('metric-threshold').textContent = verdict.threshold_used.toFixed(3);
+                    document.getElementById('metric-latency').textContent = Math.round(data.latency_ms) + ' ms';
+                    document.getElementById('engine-line').textContent =
+                        `Verdict from ${verdict.engine}: score ${verdict.score.toFixed(3)} against threshold τ = ${verdict.threshold_used.toFixed(3)} (flagged when the score is below τ). Threshold source: ${verdict.threshold_source}.`;
+                }
 
                 const alertBox = document.getElementById('verdict-alert');
                 const finalVerdict = data.verdict || { level: verdict.is_hallucinated ? 'bad' : 'ok', label: verdict.is_hallucinated ? 'Flagged by the context check' : 'CLEARED', explanation: '' };
@@ -483,7 +520,11 @@
                 }
                 for (const text of notes) warnings.appendChild(el('div', 'ℹ️ ' + text, 'alert alert-warn'));
 
+                renderCross(data.cross_check);
                 renderWorld(data.world);
+                if (answerOnly) document.getElementById('world-context-box').replaceChildren();
+                else renderWorld(data.world_context, 'world-context-box', '🌍 Outside-evidence check: the context (Wikipedia)',
+                            'Not run: the outside check is off, or the answer follows the context and the \'Also check answers that pass the context check\' box is not ticked.');
                 renderExperimental(data.experimental);
                 document.getElementById('json-output').textContent = JSON.stringify(data, null, 2);
                 resultsDiv.style.display = 'block';

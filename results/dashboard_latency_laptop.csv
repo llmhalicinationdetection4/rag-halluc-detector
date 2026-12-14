@@ -1,0 +1,8 @@
+scan,code_state,mode,scenario,claim_level_check,context_sentences_checked,answer_claims_checked,latency_ms
+lite_1,a3cdfe0,lite,Safe: Faithful Paraphrase (Python),off,0,0,1033.35
+lite_2,a3cdfe0,lite,Risk: Corporate HR Policy,off,0,0,1751.30
+full_1,a3cdfe0,full,Context error: Wrong Capital (answer is right),on,0,1,227881.93
+full_2,a3cdfe0,full,Context error: Wrong Capital (answer is right),on,0,1,213091.53
+full_3,a3cdfe0 + context check,full,Context error: Wrong Capital (answer is right),on,1,1,451632.65
+full_4,a3cdfe0 + context check,full,Context error: Wrong Capital (answer is right),off,1,1,492620.48
+answer_only_1,a3cdfe0 + context check + answer-only,full (no context),Fact-check only: Wrong Answer,not available,0,1,241986.36

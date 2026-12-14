@@ -136,7 +136,7 @@ def test_demo_scenarios_are_well_formed_and_cover_safe_borderline_and_risk_cases
     assert len(keys) == len(set(keys))
     assert sum(k.startswith("✅") for k in keys) >= 4 and sum(k.startswith("⚠️") for k in keys) >= 2 and sum(k.startswith("🚨") for k in keys) >= 3
     for key in keys:
-        assert scenarios[key]["context"].strip() and scenarios[key]["answer"].strip() and scenarios[key]["note"].strip(), key
+        assert (scenarios[key]["context"].strip() or key.startswith("🌍")) and scenarios[key]["answer"].strip() and scenarios[key]["note"].strip(), key
 
 
 def test_the_response_carries_the_combined_verdict_and_the_outside_check():
@@ -164,6 +164,9 @@ def test_a_wrong_context_is_told_apart_from_a_hallucination():
     assert hallucination["verdict"]["category"] == "hallucination" and hallucination["verdict"]["level"] == "bad"
     assert repeats["verdict"]["category"] == "cleared_context_suspect"
     assert wrong_context["world"]["claims"][0]["source"] == "Canberra"
+    assert wrong_context["world_context"]["ran"] is True and wrong_context["world_context"]["status"] == "contradicted"
+    assert wrong_context["cross_check"]["answer_vs_outside"] == "supported" and "context is probably wrong" in wrong_context["cross_check"]["summary"]
+    assert repeats["cross_check"]["context_vs_outside"] == "contradicted" and "Both are probably wrong" in repeats["cross_check"]["summary"]
 
 
 def test_oversized_input_and_bad_modes_are_rejected():
@@ -188,3 +191,28 @@ def test_lite_mode_runs_only_the_main_check_and_says_so():
     assert reply["world"]["ran"] is False and reply["verdict"]["category"] == "unverified"       # no outside check in lite mode
     assert reply["experimental"]["available"] is False and "Lite mode" in reply["experimental"]["reason"] and claims.calls == 0
     assert any("Lite mode" in w for w in reply["warnings"])
+    assert reply["world_context"]["ran"] is False and reply["cross_check"]["summary"] is None            # nothing was checked outside
+
+
+def test_an_answer_can_be_fact_checked_without_a_context():
+    client = _state(WorldDetector())
+    app_module.app.state.world_fetch = fetcher(wiki_reply(CANBERRA))
+    try:
+        right = client.post("/api/verify", json={"context": "", "answer": "Canberra is the capital city of Australia."}).json()
+        wrong = client.post("/api/verify", json={"context": "   ", "answer": "Sydney is the capital city of Australia."}).json()
+        off = client.post("/api/verify", json={"context": "", "answer": "Sydney is the capital city of Australia.", "world_check": "off"})
+        app_module.app.state.lite = True
+        try:
+            lite = client.post("/api/verify", json={"context": "", "answer": "Sydney is the capital city of Australia."})
+        finally:
+            app_module.app.state.lite = False
+    finally:
+        app_module.app.state.world_fetch = None
+    assert right["mode"] == "answer_only" and right["primary_verdict"] is None and right["verdict"]["category"] == "answer_supported"
+    assert wrong["verdict"]["category"] == "answer_contradicted" and wrong["verdict"]["level"] == "bad" and wrong["world_context"]["ran"] is False
+    assert off.status_code == 400 and "outside check" in off.json()["detail"]
+    assert lite.status_code == 400 and "lite" in lite.json()["detail"].lower()
+    no_nli = _state(StubDetector()).post("/api/verify", json={"context": "", "answer": "Sydney is big."})
+    assert no_nli.status_code == 400 and "NLI" in no_nli.json()["detail"]
+    assert _state(WorldDetector()).post("/api/verify", json={**BODY, "answer": "  "}).status_code == 400
+    assert _state(StubDetector()).post("/api/verify", json=BODY).json()["mode"] == "context"

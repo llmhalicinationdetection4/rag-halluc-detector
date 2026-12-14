@@ -6,10 +6,14 @@ import numpy as np
 from halludetect.eval.run_world_eval import read_suite, run_world_diagnose, run_world_eval
 import halludetect.external as external
 from halludetect.external import (
+    answer_verdict,
+    assess_answer_only,
     MAX_CLAIMS,
     assess,
     check_claims,
     combine,
+    context_claims_to_check,
+    cross_check,
     diagnose_claim,
     explain_error,
     key_terms,
@@ -325,3 +329,81 @@ def test_run_world_diagnose_saves_every_chunk_and_refuses_without_an_nli_model(t
         assert "NLI" in str(err)
     else:
         raise AssertionError("expected a RuntimeError when no NLI model is loaded")
+
+
+def test_context_claims_to_check_keeps_short_contexts_and_picks_the_sentences_closest_to_the_answer():
+    short = "The capital of Australia is Sydney. It lies on the coast."
+    assert context_claims_to_check(short, "Canberra is the capital of Australia.") == ["The capital of Australia is Sydney.", "It lies on the coast."]
+    long = ("Alpha river is long. The capital of Australia is Sydney. Beta lake is deep. "
+            "Gamma hill is steep. Australia has a capital city. Delta road is old.")
+    picked = context_claims_to_check(long, "Canberra is the capital city of Australia.", limit=2)
+    assert picked == ["The capital of Australia is Sydney.", "Australia has a capital city."]       # most shared words, original order
+    assert context_claims_to_check("   ", "x") == [""]                                              # nothing to split: the whole text
+
+
+def test_cross_check_says_in_plain_words_which_side_is_probably_wrong():
+    assert "context is probably wrong" in cross_check(True, "contradicted", "supported")["summary"]
+    assert "answer is probably wrong" in cross_check(True, "supported", "contradicted")["summary"]
+    assert "Both are probably wrong" in cross_check(False, "contradicted", "contradicted")["summary"]
+    assert cross_check(False, "supported", "supported")["summary"].startswith("Both the context and the answer agree")
+    assert "answer could not be confirmed" in cross_check(False, "supported", "no_evidence")["summary"]
+    assert "context could not be confirmed" in cross_check(True, "conflicting", "supported")["summary"]
+    assert "Neither" in cross_check(True, "unavailable", "no_evidence")["summary"]
+    none = cross_check(False, None, None)
+    assert none["summary"] is None and none["context_vs_answer"] == "consistent" and cross_check(True, None, None)["context_vs_answer"] == "inconsistent"
+
+
+def test_assess_can_verify_the_context_as_well_as_the_answer():
+    fetch = fetcher(wiki_reply(CANBERRA))
+    det = StubDetector()
+    wrong_context = assess(det, "The capital of Australia is Sydney.", "Canberra is the capital of Australia.", mode="auto", fetch=fetch, check_context=True)
+    assert wrong_context["verdict"]["category"] == "context_conflict"                                # the verdict is unchanged
+    assert wrong_context["world_context"]["ran"] and wrong_context["world_context"]["status"] == "contradicted"
+    assert wrong_context["cross_check"]["answer_vs_outside"] == "supported" and "context is probably wrong" in wrong_context["cross_check"]["summary"]
+    wrong_answer = assess(det, "Canberra is the capital of Australia.", "Sydney is the capital of Australia.", mode="auto", fetch=fetch, check_context=True)
+    assert wrong_answer["verdict"]["category"] == "hallucination" and "answer is probably wrong" in wrong_answer["cross_check"]["summary"]
+    both_wrong = assess(det, "Sydney is the capital of Australia.", "Sydney is the capital of Australia.", mode="always", fetch=fetch, check_context=True)
+    assert both_wrong["verdict"]["category"] == "cleared_context_suspect" and "Both are probably wrong" in both_wrong["cross_check"]["summary"]
+    both_right = assess(det, "Canberra is the capital of Australia.", "Canberra is the capital of Australia.", mode="always", fetch=fetch, check_context=True)
+    assert both_right["verdict"]["category"] == "cleared" and both_right["cross_check"]["summary"].startswith("Both the context and the answer agree")
+
+
+def test_assess_without_check_context_or_without_the_outside_check_does_not_touch_the_context():
+    fetch = fetcher(wiki_reply(CANBERRA))
+    det = StubDetector()
+    args = ("The capital of Australia is Sydney.", "Canberra is the capital of Australia.")
+    plain = assess(det, *args, mode="auto", fetch=fetch)                                          # old behaviour: check_context is off
+    assert plain["world_context"] == {"ran": False, "status": None, "claims": []} and plain["cross_check"] is None
+    calls = len(fetch.calls)
+    off = assess(det, *args, mode="off", fetch=fetch, check_context=True)
+    assert off["world_context"]["ran"] is False and off["cross_check"]["summary"] is None and len(fetch.calls) == calls
+    no_nli = assess(StubDetector(nli=None), *args, mode="auto", check_context=True)
+    assert no_nli["world"]["status"] == "unavailable" and no_nli["world_context"]["status"] == "unavailable"
+
+
+def test_answer_only_fact_check_uses_outside_evidence_alone():
+    external.RETRY_DELAY = 0
+    det = StubDetector()
+    right = assess_answer_only(det, "Canberra is the capital of Australia.", fetch=fetcher(wiki_reply(CANBERRA)))
+    assert right["verdict"]["category"] == "answer_supported" and right["verdict"]["level"] == "ok" and right["world"]["status"] == "supported"
+    wrong = assess_answer_only(det, "Sydney is the capital of Australia.", fetch=fetcher(wiki_reply(CANBERRA)))
+    assert wrong["verdict"]["category"] == "answer_contradicted" and wrong["verdict"]["level"] == "bad"
+    unknown = assess_answer_only(det, "Bananas are yellow.", fetch=fetcher(wiki_reply()))
+    assert unknown["verdict"]["category"] == "answer_unverified" and unknown["verdict"]["level"] == "warn"
+
+    def offline(url):
+        raise OSError("offline")
+    down = assess_answer_only(det, "Sydney is the capital of Australia.", fetch=offline)
+    assert down["verdict"]["category"] == "answer_unavailable" and down["world"]["status"] == "unavailable"
+    assert {answer_verdict(k)["category"] for k in ("supported", "contradicted", "no_evidence", "unavailable")} == {
+        "answer_supported", "answer_contradicted", "answer_unverified", "answer_unavailable"}
+
+
+def test_answer_only_fact_check_refuses_instead_of_guessing():
+    for bad_call in (lambda: assess_answer_only(StubDetector(nli=None), "Sydney is big."), lambda: assess_answer_only(StubDetector(), "  ")):
+        try:
+            bad_call()
+        except (RuntimeError, ValueError):
+            pass
+        else:
+            raise AssertionError("expected an error and not a made-up verdict")

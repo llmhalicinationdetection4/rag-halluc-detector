@@ -13,7 +13,7 @@ the tool scores factual consistency and flags answers that are unsupported or co
 | 4 | Calibration (ECE), abstention, latency (`phase4`) | done (results below) |
 | 4b | Combined HHEM + claim-level model (`ensemble`) | done (results below); not adopted, HHEM stays the verdict |
 | 4c | Outside-evidence check for wrong contexts (`world-eval`) | done; v1.0 runs and the latest v1.1 run (all 24 lookups worked) reported below |
-| 5 | Dashboard: FastAPI (`app.py`) + `index.html` | done; HHEM gives the verdict, the claim-level verifier is shown as experimental |
+| 5 | Dashboard: FastAPI (`app.py`) + `index.html` | done; HHEM gives the verdict, the claim-level verifier is shown as experimental; both-sides check and answer-only mode added (last section) |
 
 Every number in the Results section is generated from the CSV/JSON files in `results/`; none is a placeholder.
 
@@ -31,7 +31,7 @@ Dashboard (needs the verification models, about 1.5 GB downloaded on the first s
 pip install -r requirements-app.txt
 python -m halludetect serve            # opens http://127.0.0.1:8000
 ```
-On a laptop with little memory (4 GB) use `python -m halludetect serve --lite`: only HHEM is loaded (the strongest detector); the NLI model, the claim-level check and the outside-evidence check are off.
+On a laptop with little memory (4 GB) use `python -m halludetect serve --lite`: only HHEM is loaded (the strongest detector); the NLI model, the claim-level check and the outside-evidence check are off. Full mode took minutes per scan on a 4 GB CPU laptop (see the last section), so use lite mode for live demos.
 The demo scenarios in the sidebar are 4 safe cases, 2 borderline cases (a paraphrase that drops 'usually', and a statement that is true but not in the context) and 3 risk cases.
 The borderline cases show the false-alarm side of the threshold and are kept on purpose. Thresholds are never tuned on them. Untick the sidebar box to skip the slower experimental claim-level check.
 `python -m spacy download en_core_web_sm` is needed for `inject` and improves sentence splitting; without it the claim-level
@@ -245,7 +245,7 @@ The same model on the Phase 2 injected errors (pair accuracy, 0.5 = no signal; *
 - The combined model was fitted on real RAGTruth responses and evaluated on synthetic injected edits, and the injected-error intervals for HHEM and the combined model are not paired.
 - The outside-evidence check only covers encyclopaedic facts, depends on keyword search and internet access, and its thresholds are fixed, not tuned.
 - One run with one seed; confidence intervals are bootstrap intervals over responses, not over training runs.
-- CPU latency was not measured. The dashboard's demo scenarios are illustrations, not evidence, and thresholds are never tuned on them.
+- CPU latency was measured only for a few dashboard scans (last section), not as a benchmark. The dashboard's demo scenarios are illustrations, not evidence, and thresholds are never tuned on them.
 
 ## Future scope
 Knowledge-graph support for multi-hop claims, domain fine-tuning, multilingual verification,
@@ -341,3 +341,50 @@ These were added after seeing the v1.0 results, and the two thresholds were not 
 - Retrieval uses keyword search for up to 3 Wikipedia intro passages and shows the passage chunk that the NLI model rates as most supporting; it can pick a page about a related topic. P(contradiction) is the highest value over all retrieved chunks, so it can come from a different chunk or page than the one shown, and the model does not convert units (see the failure analysis).
 - Search results are not stable between runs: for example C6 used "Great Green Wall" in v1.0 run 1 and "Great Wall Motor" in the latest run, and C1 used "Greater Sydney" and then "Australian Capital Territory" (see the suite files).
 - Network failures change the labels, so results depend on the lookup working. An earlier v1.1 output (not kept in `results/`) had four lookups (C5, C6, E5, E6) fail with HTTP 429 (too many requests); the latest output differs from it only in those four cases.
+
+## Dashboard modes and measured laptop latency
+
+The dashboard has three ways of working. The verdict logic and thresholds are the same as before; the additions only add information or a new input case.
+
+| Context box | What runs | Verdict |
+|---|---|---|
+| filled (full mode) | HHEM and the whole-context NLI model (claim-level only if ticked), then the Wikipedia check of the answer and of up to 3 context sentences (the ones sharing the most words with the answer) | the existing verdicts; the "Both sides checked" box adds one plain sentence such as "The context is probably wrong" or "Both are probably wrong" |
+| empty (full mode) | the Wikipedia check of the answer alone, no consistency score | `answer_supported`, `answer_contradicted` (likely hallucination), `answer_unverified` (no clear evidence) or `answer_unavailable` |
+| any (lite mode) | HHEM only | the contextual verdict; an empty context returns an error, because the outside check is off |
+
+In the sidebar, "Also check answers that pass the context check" is ticked by default, so both sides are always looked up in full mode. The experimental claim-level box is unticked by default because it is slow.
+
+### The outside check alone, read per answer (existing suite, nothing re-run or tuned)
+
+This is a different reading of `results/world_check_suite.csv` (v1.1, latest run): only the outside-evidence status of each answer, as in the answer-only mode.
+
+| Answers | Cases | supported | contradicted | no clear evidence |
+|---|---|---|---|---|
+| right (groups A, B) | 12 | 10 | 2 (the boiling-water cases A5, B5) | 0 |
+| wrong (groups C, E) | 12 | 0 | 8 | 4 (C1, C4, E1, E4) |
+
+No wrong answer was judged supported. Of the 8 contradicted wrong answers, C6 and E6 used the page "Great Wall Motor", which is not about the wall, so the label is right but the evidence is not. This is the same suite used elsewhere in this README, so it is a demonstration, not a measured accuracy. The new context check and the answer-only mode were each tried in the real dashboard on one scenario only.
+
+### Measured laptop latency
+
+`results/dashboard_latency_laptop.csv` is a hand-made log: each value was copied from the `latency_ms` field that the dashboard returned on the project laptop (Windows, 4 GB RAM, CPU only). Each row is one scan, so this is not a benchmark.
+
+| Scan | Mode | Scenario | Claim-level | Context sentences checked | Answer claims checked | Latency |
+|---|---|---|---|---|---|---|
+| lite_1 | lite | Safe: Faithful Paraphrase (Python) | off | 0 | 0 | 1,033 ms |
+| lite_2 | lite | Risk: Corporate HR Policy | off | 0 | 0 | 1,751 ms |
+| full_1 | full | Context error: Wrong Capital (answer is right) | on | 0 | 1 | 227.9 s |
+| full_2 | full | Context error: Wrong Capital (answer is right) | on | 0 | 1 | 213.1 s |
+| full_3 | full | Context error: Wrong Capital (answer is right) | on | 1 | 1 | 451.6 s |
+| full_4 | full | Context error: Wrong Capital (answer is right) | off | 1 | 1 | 492.6 s |
+| answer_only_1 | full (no context) | Fact-check only: Wrong Answer | not available | 0 | 1 | 242.0 s |
+
+- Lite scans took about 1 to 2 seconds. Full-mode scans took 213.1 s to 492.6 s, so full mode is not suitable for a live demo on this laptop. The cause was not diagnosed (memory swapping is suspected, not checked).
+- Turning the claim-level check off did not make the context-checked scan faster (full_3 against full_4), so the claim-level check is not the main cost on this laptop. With one scan each, the difference may be noise.
+- The Phase 4 latencies in milliseconds were measured on a Kaggle T4 GPU; no CPU benchmark was run.
+
+### Limitations of the two new modes
+
+- The context check uses the same Wikipedia retrieval and NLI model as the answer check, so it has the same weaknesses (for example the unit problem in the boiling-water cases) and only covers encyclopaedic facts. A private document, such as a university rule, gets "no clear evidence" by design.
+- Only up to 3 context sentences are checked; a wrong fact in another sentence is not seen.
+- "Probably wrong" is a pointer to review the source, not a judgement.

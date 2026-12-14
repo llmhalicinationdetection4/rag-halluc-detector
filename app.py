@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
-from halludetect.external import assess, cached_fetch  # noqa: E402
+from halludetect.external import assess, assess_answer_only, cached_fetch  # noqa: E402
 
 RESULTS = ROOT / "results"
 MAX_CONTEXT_CHARS = 20000  # a larger paste would make a scan very slow on a laptop
@@ -152,16 +152,35 @@ def verify(req: VerifyRequest):
     detector = app.state.detector
     if detector is None:
         raise HTTPException(status_code=503, detail="Models are not loaded: " + ("; ".join(app.state.errors) or "still starting up"))
-    if not req.context.strip() or not req.answer.strip():
-        raise HTTPException(status_code=400, detail="Both context and answer are required.")
+    if not req.answer.strip():
+        raise HTTPException(status_code=400, detail="The answer is required.")
     if len(req.context) > MAX_CONTEXT_CHARS or len(req.answer) > MAX_ANSWER_CHARS:
         raise HTTPException(status_code=413, detail=f"Input too long: at most {MAX_CONTEXT_CHARS} characters of context and {MAX_ANSWER_CHARS} of answer.")
     if req.world_check not in ("off", "auto", "always"):
         raise HTTPException(status_code=400, detail="world_check must be 'off', 'auto' or 'always'.")
     lite = app.state.lite
     start = time.perf_counter()
+    if not req.context.strip():  # no context: fact-check the answer against outside evidence alone
+        if lite:
+            raise HTTPException(status_code=400, detail="Without a context only the outside check can run, and lite mode has no outside check. Paste a context, or start the dashboard without --lite.")
+        if req.world_check == "off":
+            raise HTTPException(status_code=400, detail="Without a context only the outside check can run. Tick 'Outside-evidence check' in the sidebar, or paste a context.")
+        if getattr(detector, "nli", None) is None:
+            raise HTTPException(status_code=400, detail="Without a context only the outside check can run, and it needs the NLI model, which is not loaded.")
+        try:
+            alone = assess_answer_only(detector, req.answer, fetch=app.state.world_fetch)
+        except Exception as err:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"Verification failed: {type(err).__name__}: {err}")
+        return {
+            "status": "ok", "mode": "answer_only", "primary_verdict": None, "engines_agree": None,
+            "verdict": alone["verdict"], "world": alone["world"], "world_context": {"ran": False, "status": None, "claims": []},
+            "cross_check": None, "models": {},
+            "warnings": ["No context was given, so only outside evidence (Wikipedia) was used."],
+            "experimental": {"engine": "Claim-level verifier (experimental)", "available": False, "reason": "Needs a context."},
+            "latency_ms": (time.perf_counter() - start) * 1000.0,
+        }
     try:
-        result = assess(detector, req.context, req.answer, mode="off" if lite else req.world_check, fetch=app.state.world_fetch, primary="hhem")
+        result = assess(detector, req.context, req.answer, mode="off" if lite else req.world_check, fetch=app.state.world_fetch, primary="hhem", check_context=True)
         if lite:
             result["warnings"] = list(result["warnings"]) + ["Lite mode: only HHEM is running, to save memory. The NLI model, the claim-level check and the outside-evidence check are off."]
     except Exception as err:  # noqa: BLE001
@@ -169,12 +188,15 @@ def verify(req: VerifyRequest):
     model = result["models"][result["primary_engine"]]
     return {
         "status": "ok",
+        "mode": "context",
         "primary_verdict": {"engine": model["engine"], "model_name": model.get("model_name"), "score": model["score"],
                             "threshold_used": model["tau"], "is_hallucinated": bool(model["flagged"]),
                             "threshold_source": detector.tau_source},
         "engines_agree": result["engines_agree"],
         "verdict": result["verdict"],
         "world": result["world"],
+        "world_context": result["world_context"],
+        "cross_check": result["cross_check"],
         "models": result["models"],
         "warnings": result["warnings"],
         "experimental": _experimental(req.context, req.answer, req.task) if (req.experimental and not lite) else {

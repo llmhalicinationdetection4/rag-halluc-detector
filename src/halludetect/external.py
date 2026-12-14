@@ -228,22 +228,106 @@ def combine(context_flagged: bool, world: str | None) -> dict:
             "explanation": note + " Treat the answer as unsupported."}
 
 
-def assess(detector, context: str, answer: str, mode: str = "auto", fetch=None, primary: str = "hhem") -> dict:
-    """Contextual check + optional outside-evidence check. mode: 'off' | 'auto' (only when flagged) | 'always'."""
+def context_claims_to_check(context: str, answer: str, limit: int = MAX_CLAIMS) -> list[str]:
+    """The context sentences to verify outside: all of them when there are at most `limit`, otherwise the `limit` sentences that
+    share the most words with the answer (ties keep the original order)."""
+    from halludetect.verifiers.claim_level import split_claims
+
+    claims = [c["text"] for c in split_claims(context)] or [context.strip()]
+    if len(claims) <= limit:
+        return claims
+    words = {w for w in re.findall(r"[a-z0-9]+", answer.lower()) if len(w) > 2}
+    overlap = [len(words & set(re.findall(r"[a-z0-9]+", c.lower()))) for c in claims]
+    keep = sorted(sorted(range(len(claims)), key=lambda i: (-overlap[i], i))[:limit])
+    return [claims[i] for i in keep]
+
+
+_SIDE = {"supported": "agrees with outside evidence", "contradicted": "disagrees with outside evidence"}
+
+
+def cross_check(context_flagged: bool, context_status: str | None, answer_status: str | None) -> dict:
+    """What outside evidence says about the context and about the answer, in plain words (None = that side was not checked).
+    It adds to the verdict from `combine`; it does not change it."""
+    ctx = context_status if context_status in _SIDE else None      # no_evidence / conflicting / unavailable: cannot confirm
+    ans = answer_status if answer_status in _SIDE else None
+    if context_status is None and answer_status is None:
+        summary = None
+    elif ctx and ans:
+        if ctx == ans == "supported":
+            summary = "Both the context and the answer agree with outside evidence."
+        elif ctx == ans:
+            summary = "Both the context and the answer disagree with outside evidence. Both are probably wrong."
+        elif ctx == "contradicted":
+            summary = "The context disagrees with outside evidence, but the answer agrees with it. The context is probably wrong."
+        else:
+            summary = "The context agrees with outside evidence, but the answer disagrees with it. The answer is probably wrong."
+    elif ctx:
+        summary = f"The context {_SIDE[ctx]}. The answer could not be confirmed either way."
+    elif ans:
+        summary = f"The answer {_SIDE[ans]}. The context could not be confirmed either way."
+    else:
+        summary = "Neither the context nor the answer could be confirmed with outside evidence (no clear evidence, or Wikipedia could not be reached)."
+    return {"context_vs_answer": "inconsistent" if context_flagged else "consistent", "context_vs_outside": context_status,
+            "answer_vs_outside": answer_status, "summary": summary}
+
+
+_ANSWER_VERDICTS = {
+    "supported": ("answer_supported", "ok", "SUPPORTED by outside evidence",
+                  "Wikipedia evidence supports the claims in the answer. No context was checked."),
+    "contradicted": ("answer_contradicted", "bad", "LIKELY HALLUCINATION: contradicted by outside evidence",
+                     "Wikipedia evidence contradicts at least one claim in the answer. No context was checked."),
+    "no_evidence": ("answer_unverified", "warn", "NOT VERIFIED: no clear outside evidence",
+                    "Wikipedia gave no clear evidence for or against the answer, so nothing can be said about it."),
+    "unavailable": ("answer_unavailable", "warn", "NOT VERIFIED: Wikipedia could not be reached",
+                    "The outside check could not run, so nothing can be said about the answer."),
+}
+
+
+def answer_verdict(status: str) -> dict:
+    """The verdict when only outside evidence is available (no context was given)."""
+    category, level, label, explanation = _ANSWER_VERDICTS[status]
+    return {"category": category, "level": level, "label": label, "explanation": explanation}
+
+
+def assess_answer_only(detector, answer: str, fetch=None) -> dict:
+    """Fact-check an answer with outside evidence alone (no context: no contextual check and no consistency score)."""
+    answer = (answer or "").strip()
+    if not answer:
+        raise ValueError("The answer is required.")
+    if getattr(detector, "nli", None) is None:
+        raise RuntimeError("The outside check needs the NLI model, which is not loaded.")
+    from halludetect.verifiers.claim_level import split_claims
+
+    claims = [c["text"] for c in split_claims(answer)] or [answer]
+    items = check_claims(claims, detector.nli, fetch=fetch)
+    status = world_status(items)
+    return {"world": {"mode": "answer_only", "ran": True, "status": status, "claims": items}, "verdict": answer_verdict(status)}
+
+
+def assess(detector, context: str, answer: str, mode: str = "auto", fetch=None, primary: str = "hhem", check_context: bool = False) -> dict:
+    """Contextual check + optional outside-evidence check. mode: 'off' | 'auto' (only when flagged) | 'always'.
+    check_context=True also checks the context's own sentences against Wikipedia whenever the outside check runs."""
     if mode not in ("off", "auto", "always"):
         raise ValueError("mode must be 'off', 'auto' or 'always'")
     result = detector.verify(context, answer, primary=primary)
     flagged = bool(result["models"][result["primary_engine"]]["flagged"])
     run = mode == "always" or (mode == "auto" and flagged)
     status, items = None, []
+    context_status, context_items = None, []
     if run:
         if getattr(detector, "nli", None) is None:
             status = "unavailable"
+            context_status = "unavailable" if check_context else None
         else:
             from halludetect.verifiers.claim_level import split_claims
 
             claims = [c["text"] for c in split_claims(answer)] or [answer.strip()]
             items = check_claims(claims, detector.nli, fetch=fetch)
             status = world_status(items)
+            if check_context:
+                context_items = check_claims(context_claims_to_check(context, answer), detector.nli, fetch=fetch)
+                context_status = world_status(context_items)
     return {**result, "world": {"mode": mode, "ran": run, "status": status, "claims": items},
+            "world_context": {"ran": bool(run and check_context), "status": context_status, "claims": context_items},
+            "cross_check": cross_check(flagged, context_status, status) if check_context else None,
             "verdict": combine(flagged, status)}
