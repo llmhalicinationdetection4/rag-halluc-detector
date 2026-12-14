@@ -174,7 +174,7 @@ def verify(req: VerifyRequest):
         return {
             "status": "ok", "mode": "answer_only", "primary_verdict": None, "engines_agree": None,
             "verdict": alone["verdict"], "world": alone["world"], "world_context": {"ran": False, "status": None, "claims": []},
-            "cross_check": None, "models": {},
+            "cross_check": None, "verification": alone["verification"], "models": {},
             "warnings": ["No context was given, so only outside evidence (Wikipedia) was used."],
             "experimental": {"engine": "Claim-level verifier (experimental)", "available": False, "reason": "Needs a context."},
             "latency_ms": (time.perf_counter() - start) * 1000.0,
@@ -197,6 +197,7 @@ def verify(req: VerifyRequest):
         "world": result["world"],
         "world_context": result["world_context"],
         "cross_check": result["cross_check"],
+        "verification": result["verification"],
         "models": result["models"],
         "warnings": result["warnings"],
         "experimental": _experimental(req.context, req.answer, req.task) if (req.experimental and not lite) else {

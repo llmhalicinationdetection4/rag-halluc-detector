@@ -348,11 +348,24 @@ The dashboard has three ways of working. The verdict logic and thresholds are th
 
 | Context box | What runs | Verdict |
 |---|---|---|
-| filled (full mode) | HHEM and the whole-context NLI model (claim-level only if ticked), then the Wikipedia check of the answer and of up to 3 context sentences (the ones sharing the most words with the answer) | the existing verdicts; the "Both sides checked" box adds one plain sentence such as "The context is probably wrong" or "Both are probably wrong" |
-| empty (full mode) | the Wikipedia check of the answer alone, no consistency score | `answer_supported`, `answer_contradicted` (likely hallucination), `answer_unverified` (no clear evidence) or `answer_unavailable` |
+| filled (full mode) | HHEM and the whole-context NLI model (claim-level only if ticked), then the Wikipedia check of the answer and of up to 3 context sentences (the ones sharing the most words with the answer) | the existing verdicts, plus a "Verified with Wikipedia" card (below) that says in plain words whether the ground truth is correct, false or not verifiable and whether the AI answer is hallucinating, not hallucinating or not verifiable |
+| empty (full mode) | the Wikipedia check of the answer alone, no consistency score | `answer_supported`, `answer_contradicted` (likely hallucination), `answer_unverified` (no clear evidence) or `answer_unavailable`; the same card says that no ground truth was given |
 | any (lite mode) | HHEM only | the contextual verdict; an empty context returns an error, because the outside check is off |
 
 In the sidebar, "Also check answers that pass the context check" is ticked by default, so both sides are always looked up in full mode. The experimental claim-level box is unticked by default because it is slow.
+
+### The "Verified with Wikipedia" card
+
+The card is built from the Wikipedia status of the context sentences and of the answer claims. In it, "hallucinating" means "contradicted by Wikipedia", which is a different question from the contextual verdict above it. It is shown only when the outside check ran. The text below is produced by `external.verification` (the table is generated from that function; it is not a result).
+
+| Situation | Ground truth line | AI answer line | Conclusion |
+|---|---|---|---|
+| Ground truth false, answer right | Ground truth is FALSE: Wikipedia contradicts it. | AI answer is NOT hallucinating: Wikipedia supports it. | The ground truth is wrong, but the AI answer is right. The AI is not hallucinating: fix the source. |
+| Ground truth right, answer wrong | Ground truth is CORRECT: Wikipedia supports it. | AI answer is HALLUCINATING: Wikipedia contradicts it. | The ground truth is right, but the AI answer is wrong. The AI is hallucinating. |
+| Both wrong, the answer repeats the error | Ground truth is FALSE: Wikipedia contradicts it. | AI answer is HALLUCINATING: Wikipedia contradicts it. | Both the ground truth and the AI answer are wrong. The AI repeated the ground truth's mistake. |
+| Both right | Ground truth is CORRECT: Wikipedia supports it. | AI answer is NOT hallucinating: Wikipedia supports it. | Both the ground truth and the AI answer are correct. |
+| Ground truth not verifiable, answer right | Ground truth could NOT be verified: there is no clear Wikipedia evidence. | AI answer is NOT hallucinating: Wikipedia supports it. | The AI answer is supported by Wikipedia (not hallucinating). The ground truth could not be verified. |
+| No ground truth given, answer wrong | No ground truth was given. | AI answer is HALLUCINATING: Wikipedia contradicts it. | No ground truth was given. The AI answer is contradicted by Wikipedia: it is hallucinating. |
 
 ### The outside check alone, read per answer (existing suite, nothing re-run or tuned)
 

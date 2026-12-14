@@ -167,6 +167,8 @@ def test_a_wrong_context_is_told_apart_from_a_hallucination():
     assert wrong_context["world_context"]["ran"] is True and wrong_context["world_context"]["status"] == "contradicted"
     assert wrong_context["cross_check"]["answer_vs_outside"] == "supported" and "context is probably wrong" in wrong_context["cross_check"]["summary"]
     assert repeats["cross_check"]["context_vs_outside"] == "contradicted" and "Both are probably wrong" in repeats["cross_check"]["summary"]
+    assert wrong_context["verification"]["ground_truth"]["label"] == "false" and wrong_context["verification"]["ai_answer"]["label"] == "correct"
+    assert repeats["verification"]["ground_truth"]["label"] == "false" and repeats["verification"]["ai_answer"]["label"] == "hallucinating"
 
 
 def test_oversized_input_and_bad_modes_are_rejected():
@@ -192,6 +194,7 @@ def test_lite_mode_runs_only_the_main_check_and_says_so():
     assert reply["experimental"]["available"] is False and "Lite mode" in reply["experimental"]["reason"] and claims.calls == 0
     assert any("Lite mode" in w for w in reply["warnings"])
     assert reply["world_context"]["ran"] is False and reply["cross_check"]["summary"] is None            # nothing was checked outside
+    assert reply["verification"] is None
 
 
 def test_an_answer_can_be_fact_checked_without_a_context():
@@ -210,6 +213,7 @@ def test_an_answer_can_be_fact_checked_without_a_context():
         app_module.app.state.world_fetch = None
     assert right["mode"] == "answer_only" and right["primary_verdict"] is None and right["verdict"]["category"] == "answer_supported"
     assert wrong["verdict"]["category"] == "answer_contradicted" and wrong["verdict"]["level"] == "bad" and wrong["world_context"]["ran"] is False
+    assert wrong["verification"]["ground_truth"]["label"] == "not_given" and wrong["verification"]["ai_answer"]["label"] == "hallucinating"
     assert off.status_code == 400 and "outside check" in off.json()["detail"]
     assert lite.status_code == 400 and "lite" in lite.json()["detail"].lower()
     no_nli = _state(StubDetector()).post("/api/verify", json={"context": "", "answer": "Sydney is big."})

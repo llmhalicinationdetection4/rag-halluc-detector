@@ -18,6 +18,7 @@ from halludetect.external import (
     explain_error,
     key_terms,
     search_wikipedia,
+    verification,
     world_status,
 )
 from halludetect.config import REPO_ROOT
@@ -407,3 +408,39 @@ def test_answer_only_fact_check_refuses_instead_of_guessing():
             pass
         else:
             raise AssertionError("expected an error and not a made-up verdict")
+
+
+def test_verification_states_plainly_whether_the_ground_truth_and_the_ai_answer_are_right():
+    def v(gt, ai, flagged=True, given=True):
+        return verification(given, flagged, gt, ai)
+    wrong_gt = v("contradicted", "supported")
+    assert wrong_gt["ground_truth"]["label"] == "false" and wrong_gt["ai_answer"]["label"] == "correct"
+    assert "Ground truth is FALSE" in wrong_gt["ground_truth"]["text"] and "NOT hallucinating" in wrong_gt["ai_answer"]["text"]
+    assert "not hallucinating" in wrong_gt["conclusion"] and "ground truth is wrong" in wrong_gt["conclusion"]
+    right_gt = v("supported", "contradicted")
+    assert right_gt["ground_truth"]["label"] == "correct" and right_gt["ai_answer"]["label"] == "hallucinating"
+    assert "AI is hallucinating" in right_gt["conclusion"]
+    assert "repeated" in v("contradicted", "contradicted", flagged=False)["conclusion"] and "repeated" not in v("contradicted", "contradicted")["conclusion"]
+    assert v("supported", "supported")["conclusion"].startswith("Both the ground truth and the AI answer are correct")
+    assert "could not be verified" in v("no_evidence", "supported")["ground_truth"]["text"] or "could NOT be verified" in v("no_evidence", "supported")["ground_truth"]["text"]
+    assert "could NOT be verified: Wikipedia could not be reached" in v("unavailable", "unavailable")["ai_answer"]["text"]
+    none = v(None, "contradicted", given=False)
+    assert none["ground_truth"]["label"] == "not_given" and none["context_vs_answer"] is None and "No ground truth was given" in none["conclusion"]
+    assert verification(True, True, None, None) is None                                              # the outside check did not run
+    labels = {(g, a): v(gs, as_)["conclusion"] for g, gs in (("c", "supported"), ("f", "contradicted"), ("u", "no_evidence")) for a, as_ in (("c", "supported"), ("h", "contradicted"), ("u", "no_evidence"))}
+    assert len(set(labels.values())) == 9                                                            # every combination has its own sentence
+
+
+def test_assess_returns_the_plain_verification_for_each_kind_of_error():
+    fetch = fetcher(wiki_reply(CANBERRA))
+    det = StubDetector()
+    wrong_context = assess(det, "The capital of Australia is Sydney.", "Canberra is the capital of Australia.", mode="auto", fetch=fetch, check_context=True)["verification"]
+    assert (wrong_context["ground_truth"]["label"], wrong_context["ai_answer"]["label"]) == ("false", "correct")
+    wrong_answer = assess(det, "Canberra is the capital of Australia.", "Sydney is the capital of Australia.", mode="auto", fetch=fetch, check_context=True)["verification"]
+    assert (wrong_answer["ground_truth"]["label"], wrong_answer["ai_answer"]["label"]) == ("correct", "hallucinating")
+    both_wrong = assess(det, "Sydney is the capital of Australia.", "Sydney is the capital of Australia.", mode="always", fetch=fetch, check_context=True)["verification"]
+    assert (both_wrong["ground_truth"]["label"], both_wrong["ai_answer"]["label"]) == ("false", "hallucinating") and "repeated" in both_wrong["conclusion"]
+    assert assess(det, "x y z", "Canberra is the capital of Australia.", mode="off", fetch=fetch, check_context=True)["verification"] is None
+    assert assess(det, "Canberra is the capital of Australia.", "Canberra is the capital of Australia.", mode="always", fetch=fetch)["verification"] is None   # check_context is off
+    alone = assess_answer_only(det, "Sydney is the capital of Australia.", fetch=fetch)["verification"]
+    assert alone["ground_truth"]["label"] == "not_given" and alone["ai_answer"]["label"] == "hallucinating"

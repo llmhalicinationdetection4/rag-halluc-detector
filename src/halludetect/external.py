@@ -271,6 +271,47 @@ def cross_check(context_flagged: bool, context_status: str | None, answer_status
             "answer_vs_outside": answer_status, "summary": summary}
 
 
+_GROUND_TRUTH = {"supported": ("correct", "Ground truth is CORRECT: Wikipedia supports it."),
+                 "contradicted": ("false", "Ground truth is FALSE: Wikipedia contradicts it.")}
+_AI_ANSWER = {"supported": ("correct", "AI answer is NOT hallucinating: Wikipedia supports it."),
+              "contradicted": ("hallucinating", "AI answer is HALLUCINATING: Wikipedia contradicts it.")}
+
+
+def _unverified(what: str, status: str | None) -> tuple[str, str]:
+    why = {"unavailable": "Wikipedia could not be reached", None: "it was not checked"}.get(status, "there is no clear Wikipedia evidence")
+    return "unverified", f"{what} could NOT be verified: {why}."
+
+
+def verification(context_given: bool, context_flagged: bool, context_status: str | None, answer_status: str | None) -> dict | None:
+    """A clear, plain statement for the user: is the ground truth (context) correct, is the AI answer hallucinating, according to
+    Wikipedia. None when the outside check did not run. It adds to the verdict from `combine`; it does not change it."""
+    if answer_status is None:
+        return None
+    if context_given:
+        gt_label, gt_text = _GROUND_TRUTH.get(context_status) or _unverified("Ground truth", context_status)
+    else:
+        gt_label, gt_text = "not_given", "No ground truth was given."
+    ai_label, ai_text = _AI_ANSWER.get(answer_status) or _unverified("AI answer", answer_status)
+    departs = " The answer departs from the context's wording but not from the facts." if context_flagged else ""
+    conclusions = {
+        ("false", "correct"): "The ground truth is wrong, but the AI answer is right. The AI is not hallucinating: fix the source.",
+        ("correct", "hallucinating"): "The ground truth is right, but the AI answer is wrong. The AI is hallucinating.",
+        ("false", "hallucinating"): "Both the ground truth and the AI answer are wrong." + ("" if context_flagged else " The AI repeated the ground truth's mistake."),
+        ("correct", "correct"): "Both the ground truth and the AI answer are correct." + departs,
+        ("unverified", "correct"): "The AI answer is supported by Wikipedia (not hallucinating). The ground truth could not be verified.",
+        ("unverified", "hallucinating"): "The AI answer is contradicted by Wikipedia (hallucinating). The ground truth could not be verified.",
+        ("correct", "unverified"): "The ground truth is correct. The AI answer could not be verified." + (" It departs from the ground truth, so check it." if context_flagged else ""),
+        ("false", "unverified"): "The ground truth is false. The AI answer could not be verified." + ("" if context_flagged else " It follows the false ground truth, so treat it with care."),
+        ("unverified", "unverified"): "Neither the ground truth nor the AI answer could be verified with Wikipedia.",
+        ("not_given", "correct"): "No ground truth was given. The AI answer is supported by Wikipedia: it is not hallucinating.",
+        ("not_given", "hallucinating"): "No ground truth was given. The AI answer is contradicted by Wikipedia: it is hallucinating.",
+        ("not_given", "unverified"): "No ground truth was given, and the AI answer could not be verified with Wikipedia.",
+    }
+    return {"ground_truth": {"label": gt_label, "text": gt_text}, "ai_answer": {"label": ai_label, "text": ai_text},
+            "conclusion": conclusions[(gt_label, ai_label)],
+            "context_vs_answer": ("inconsistent" if context_flagged else "consistent") if context_given else None}
+
+
 _ANSWER_VERDICTS = {
     "supported": ("answer_supported", "ok", "SUPPORTED by outside evidence",
                   "Wikipedia evidence supports the claims in the answer. No context was checked."),
@@ -301,7 +342,8 @@ def assess_answer_only(detector, answer: str, fetch=None) -> dict:
     claims = [c["text"] for c in split_claims(answer)] or [answer]
     items = check_claims(claims, detector.nli, fetch=fetch)
     status = world_status(items)
-    return {"world": {"mode": "answer_only", "ran": True, "status": status, "claims": items}, "verdict": answer_verdict(status)}
+    return {"world": {"mode": "answer_only", "ran": True, "status": status, "claims": items}, "verdict": answer_verdict(status),
+            "verification": verification(False, False, None, status)}
 
 
 def assess(detector, context: str, answer: str, mode: str = "auto", fetch=None, primary: str = "hhem", check_context: bool = False) -> dict:
@@ -330,4 +372,5 @@ def assess(detector, context: str, answer: str, mode: str = "auto", fetch=None, 
     return {**result, "world": {"mode": mode, "ran": run, "status": status, "claims": items},
             "world_context": {"ran": bool(run and check_context), "status": context_status, "claims": context_items},
             "cross_check": cross_check(flagged, context_status, status) if check_context else None,
+            "verification": verification(True, flagged, context_status, status) if check_context else None,
             "verdict": combine(flagged, status)}

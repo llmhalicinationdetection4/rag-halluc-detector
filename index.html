@@ -445,18 +445,19 @@
             box.appendChild(wrap);
         }
 
-        function renderCross(cross) {
+        function renderVerification(v) {
             const box = document.getElementById('cross-check');
             box.replaceChildren();
-            if (!cross || !cross.summary) return;
-            const labels = { supported: 'agrees', contradicted: 'disagrees', conflicting: 'conflicting evidence', no_evidence: 'no clear evidence', unavailable: 'unavailable' };
+            if (!v) return;
+            const cls = { correct: 'alert alert-success', false: 'alert alert-error', hallucinating: 'alert alert-error', unverified: 'alert alert-warn', not_given: 'alert' };
+            const icon = { correct: '✅ ', false: '❌ ', hallucinating: '🚨 ', unverified: '❔ ', not_given: '➖ ' };
             const wrap = el('div', null, 'exp-box');
-            wrap.appendChild(el('h4', '🔀 Both sides checked'));
-            wrap.appendChild(el('div', 'Context vs answer: ' + (cross.context_vs_answer === 'consistent' ? 'consistent' : 'inconsistent')));
-            wrap.appendChild(el('div', 'Context vs outside evidence: ' + (labels[cross.context_vs_outside] || 'not checked')));
-            wrap.appendChild(el('div', 'Answer vs outside evidence: ' + (labels[cross.answer_vs_outside] || 'not checked')));
-            wrap.appendChild(el('div', cross.summary, 'note'));
-            wrap.appendChild(el('div', 'The outside check is a small model and only covers encyclopaedic facts, so treat "probably wrong" as a pointer to review the source, not a final judgement.', 'note'));
+            wrap.appendChild(el('h4', '🔀 Verified with Wikipedia'));
+            wrap.appendChild(el('div', icon[v.ground_truth.label] + v.ground_truth.text, cls[v.ground_truth.label]));
+            wrap.appendChild(el('div', icon[v.ai_answer.label] + v.ai_answer.text, cls[v.ai_answer.label]));
+            wrap.appendChild(el('h4', v.conclusion));
+            if (v.context_vs_answer) wrap.appendChild(el('div', 'Answer vs ground truth: ' + (v.context_vs_answer === 'consistent' ? 'consistent' : 'inconsistent'), 'note'));
+            wrap.appendChild(el('div', 'Here "hallucinating" means "contradicted by Wikipedia". The outside check is a small model and only covers encyclopaedic facts, so use this as a pointer to review the source, not a final judgement.', 'note'));
             box.appendChild(wrap);
         }
 
@@ -520,7 +521,7 @@
                 }
                 for (const text of notes) warnings.appendChild(el('div', 'ℹ️ ' + text, 'alert alert-warn'));
 
-                renderCross(data.cross_check);
+                renderVerification(data.verification);
                 renderWorld(data.world);
                 if (answerOnly) document.getElementById('world-context-box').replaceChildren();
                 else renderWorld(data.world_context, 'world-context-box', '🌍 Outside-evidence check: the context (Wikipedia)',
