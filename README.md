@@ -1,7 +1,38 @@
 # Automated Contextual Hallucination Detection in LLM RAG Architectures
 
-Claim-level NLI verification with failure-mode analysis. Given a retrieved **context** and an LLM **answer**,
-the tool scores factual consistency and flags answers that are unsupported or contradicted by the context.
+**halludetect** checks an AI answer in two separate ways. You give it a retrieved **context** (the ground truth) and an AI **answer**.
+
+1. **Does the context support the answer?** The main verdict comes from the HHEM-2.1-Open model. Its threshold was tuned on the RAGTruth train split only.
+2. **Is each text true according to Wikipedia?** The outside-evidence check looks up the ground truth and the AI answer separately, so the tool can tell "the answer is wrong" from "the context itself is wrong". If you leave the context box empty, it fact-checks the answer alone.
+
+In the "Verified with Wikipedia" card, "hallucinating" means *contradicted by Wikipedia*. That is a different question from the contextual verdict above it. See [the card](#the-verified-with-wikipedia-card) and [the "wrong context" loophole](#the-wrong-context-loophole-and-the-outside-evidence-check).
+
+![Full-mode scan: the context is wrong, the AI answer is right](docs/images/verified_with_wikipedia.png)
+
+*Full-mode scan of the demo scenario "Context error: Wrong Capital (answer is right)". The answer is not supported by the context, but Wikipedia contradicts the ground truth and supports the AI answer.*
+
+**Quick facts**
+- On the 2,700 RAGTruth test responses, HHEM reaches a pooled ROC-AUC of 0.835 and whole-context NLI reaches 0.591 (`results/phase1_by_task.csv`).
+- The outside-evidence check matched the exact expected label with strict 0.750 and an acceptable label with lenient 0.833, on 24 hand-written cases (`results/world_check_summary.csv`).
+
+![The three contextual verifiers that were compared](report/figures/fig1_pipeline.png)
+
+*The three contextual verifiers that were compared. HHEM gives the verdict; neither of the other two beat it.*
+
+![Detection quality by task](report/figures/fig2_auc_by_task.png)
+
+*Detection quality by task: ROC-AUC on the test split with 95% bootstrap CI. The combined model is within noise of HHEM overall (`results/ensemble_by_task.csv`).*
+
+![Injected errors](report/figures/fig6_injected_errors.png)
+
+*Injected-error test: the share of edited answers that score lower than the original. HHEM is weakest on entity swaps and negation flips.*
+
+**Limits**
+- Wikipedia is the only outside source, and it covers encyclopaedic facts only.
+- Six of the 24 outside-check cases are wrong. They are listed in [Known failures](#known-failures-in-the-latest-run-reported-as-they-are).
+- The context check and the answer-only mode were each seen on a single scenario, so no accuracy is claimed for them.
+- Full mode takes minutes per scan on a 4 GB CPU laptop; lite mode takes 1 to 2 seconds (hand log in `results/dashboard_latency_laptop.csv`, not a benchmark).
+- The tool is not deployed.
 
 ## Status
 | Phase | What | State |
@@ -25,6 +56,11 @@ python -m venv .venv
 pip install numpy pandas scikit-learn pyyaml tqdm typer pytest   # enough for most tests
 pip install -e .
 pytest
+```
+The package versions frozen from the project laptop (Windows, CPU-only PyTorch) are in `requirements-lock.txt`. To install exactly those versions:
+```
+pip install -r requirements-lock.txt
+pip install -e . --no-deps
 ```
 Dashboard (needs the verification models, about 1.5 GB downloaded on the first scan):
 ```
